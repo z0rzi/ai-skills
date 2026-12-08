@@ -11,13 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HOOKS = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent
 
 
 class HookCase(unittest.TestCase):
     """A temporary git repo as the session's working directory, and a temporary HOME.
 
-    Each subclass tests the hook its `HOOK` names.
+    The test class sets `HOOK`, the name of the hook it runs from this folder.
     """
 
     HOOK = None
@@ -38,7 +38,7 @@ class HookCase(unittest.TestCase):
     def run_hook(self, stdin):
         """Runs the hook in the repo with `stdin` as its input."""
         return subprocess.run(
-            [str(HOOKS / self.HOOK)], input=stdin, cwd=self.repo, capture_output=True, text=True, env=self.env
+            [str(HERE / self.HOOK)], input=stdin, cwd=self.repo, capture_output=True, text=True, env=self.env
         )
 
     def hook(self, event, **fields):

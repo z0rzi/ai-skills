@@ -58,7 +58,12 @@ for a in ~/ai-skills/agents/*.md; do ln -sfn "$a" ~/.claude/agents/; done
 ```
 
 After a pull, run the two `for` lines again for the new skills, and drop the links of
-the removed ones: `find ~/.claude/skills ~/.claude/agents -maxdepth 1 -xtype l -delete`.
+the removed ones (only the dead links into the clone, not yours):
+
+```sh
+find ~/.claude/skills ~/.claude/agents -maxdepth 1 -xtype l -lname "$HOME/ai-skills/*" -delete
+```
+
 Then:
 
 - **`worktree.sh` on your PATH**: the `worktree` skill and the skills that build in a
