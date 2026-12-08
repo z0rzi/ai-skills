@@ -57,7 +57,9 @@ for s in ~/ai-skills/skills/*/; do ln -sfn "${s%/}" ~/.claude/skills/; done
 for a in ~/ai-skills/agents/*.md; do ln -sfn "$a" ~/.claude/agents/; done
 ```
 
-Run the two `for` lines again after a pull that adds a skill. Then:
+After a pull, run the two `for` lines again for the new skills, and drop the links of
+the removed ones: `find ~/.claude/skills ~/.claude/agents -maxdepth 1 -xtype l -delete`.
+Then:
 
 - **`worktree.sh` on your PATH**: the `worktree` skill and the skills that build in a
   worktree call it by name. Put the skill's folder on your PATH, or link the script into
@@ -103,9 +105,9 @@ it to the `hooks` of your `~/.claude/settings.json`:
 The skills with scripts carry their tests (Python `unittest`, standard library only):
 
 ```sh
-cd skills/afk && python3 -m unittest test_afk
-cd skills/setup-ticket-tracker && python3 -m unittest test_tickets
-cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch   # test_sketch needs Brave, ~3 min
+(cd skills/afk && python3 -m unittest test_afk)
+(cd skills/setup-ticket-tracker && python3 -m unittest test_tickets)
+(cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch)   # test_sketch needs Brave, ~3 min
 ```
 
 ## Credits
