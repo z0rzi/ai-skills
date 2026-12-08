@@ -1,0 +1,113 @@
+/* explain-me base styles, inlined by `assemble` into every explainer.
+
+   Palette: --c1 … --c6, one colour per concept, light and dark values. Alias
+   them to concept names in the fragment's own <style> (`--cache: var(--c3)`)
+   and use the alias everywhere: prose, charts, diagrams.
+     .c1 … .c6   text in that colour (e.g. <b class="c3">cache</b>)
+     .b1 … .b6   border in that colour + a light tint of it as background
+   Neutrals: --bg --fg --muted --line --card --code-bg, --tint (selection).
+
+   Layout and blocks:
+     h1 + p.lead      title and intro
+     section > h2     one per section (top rule and spacing come with it)
+     .fig             frame around a figure
+     p.try            what to try, under an interactive figure (label from <html lang>)
+     .controls        row of buttons / sliders / selects above a figure
+     button.on        selected button (set by choice())
+     .panel           detail box a figure writes its explanations into
+     .note            side remark with a coloured left edge
+     .grid2           two columns, one on narrow screens
+     .chip / .chip.sel  small rounded selectable label
+     .tag             small badge; combine with .b1 … .b6
+     .legend > span > i.sw.b1   legend item with a colour swatch
+     .muted .small    secondary text
+     .recap           box for the closing recap
+   Rendered by base.js: .stepper, .code / .cl / .mk / .notes / .nt, .tip */
+
+:root {
+  --bg: #fbfaf7; --fg: #1d2330; --muted: #5d6678; --line: #dcd9d0;
+  --card: #ffffff; --code-bg: #f3f1ea; --tint: rgba(37, 99, 235, .12);
+  --c1: #2563eb; --c2: #d9730d; --c3: #16a34a; --c4: #9333ea; --c5: #db2777; --c6: #0e8a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171d; --fg: #e6e8ee; --muted: #9aa3b5; --line: #2e3440;
+    --card: #1b1f27; --code-bg: #10131a; --tint: rgba(96, 165, 250, .16);
+    --c1: #60a5fa; --c2: #f59e42; --c3: #4ade80; --c4: #c084fc; --c5: #f472b6; --c6: #3cc9c9;
+  }
+}
+
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif }
+main { max-width: 820px; margin: 0 auto; padding: 48px 20px 96px }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 12px }
+h2 { font-size: 1.45rem; margin: 64px 0 8px; padding-top: 16px; border-top: 1px solid var(--line) }
+h3 { font-size: 1.05rem; margin: 28px 0 6px }
+p { margin: 10px 0 }
+ul, ol { padding-left: 22px } li { margin: 4px 0 }
+a { color: var(--c1) }
+.lead { font-size: 1.1rem; color: var(--muted) }
+.muted { color: var(--muted) } .small { font-size: .85rem }
+
+code, pre, .code { font-family: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: .88em }
+pre { background: var(--code-bg); border-radius: 10px; padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.55 }
+pre code { background: none; padding: 0 }
+
+.c1 { color: var(--c1) } .c2 { color: var(--c2) } .c3 { color: var(--c3) }
+.c4 { color: var(--c4) } .c5 { color: var(--c5) } .c6 { color: var(--c6) }
+.b1 { --k: var(--c1) } .b2 { --k: var(--c2) } .b3 { --k: var(--c3) }
+.b4 { --k: var(--c4) } .b5 { --k: var(--c5) } .b6 { --k: var(--c6) }
+.b1, .b2, .b3, .b4, .b5, .b6 { border-color: var(--k) !important; background: color-mix(in srgb, var(--k) 14%, transparent) }
+
+.fig { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin: 20px 0 6px; position: relative }
+.fig canvas, .fig svg { max-width: 100%; display: block }
+.try { font-size: .9rem; color: var(--muted); margin: 6px 2px 0; font-style: italic }
+.try::before { content: "Try: "; font-weight: 600; font-style: normal }
+:lang(fr) .try::before { content: "À essayer : " }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 14px; font-size: .92rem }
+.controls label { display: inline-flex; align-items: center; gap: 8px }
+button { font: inherit; font-size: .9rem; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer }
+button:hover { border-color: var(--muted) }
+button.on { background: var(--fg); color: var(--bg); border-color: var(--fg) }
+button:disabled { opacity: .4; cursor: default }
+select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg) }
+input[type=range] { width: 200px; accent-color: var(--c1); vertical-align: middle }
+output { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 3em; display: inline-block }
+
+.panel { margin-top: 12px; padding: 10px 12px; background: var(--code-bg); border-radius: 8px; font-size: .94rem; min-height: 3em }
+.note { border-left: 3px solid var(--c2); padding: 6px 12px; margin: 14px 0; background: var(--code-bg); border-radius: 0 8px 8px 0; font-size: .95rem }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+@media (max-width: 640px) { .grid2 { grid-template-columns: 1fr } }
+.chip { display: inline-block; font-size: .84rem; padding: 3px 10px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--bg); cursor: pointer; transition: all .15s }
+.chip.sel { outline: 2px solid var(--fg); outline-offset: 1px }
+.tag { display: inline-block; font-size: .74rem; font-weight: 650; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .82rem; color: var(--muted); margin-top: 10px }
+.legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1.5px solid }
+table { border-collapse: collapse; width: 100%; font-size: .88rem }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line) }
+th { font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted) }
+.recap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 20px; margin-top: 24px }
+
+/* stepper() */
+.stepper { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap }
+.stepper .count { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .88rem; min-width: 4.5em }
+.stepper input[type=range] { flex: 1; min-width: 120px }
+.stepper + .label { display: block; font-weight: 600; font-size: .92rem; margin: -4px 0 10px }
+
+/* annotatedCode() */
+.code { background: var(--code-bg); border-radius: 10px; overflow-x: auto; padding: 10px 0; font-size: 12.5px; line-height: 1.6 }
+.cl { display: block; white-space: pre; padding: 0 14px 0 8px; border-left: 3px solid transparent }
+.cl .gut { display: inline-block; width: 2.6em; color: var(--muted); user-select: none }
+.cl.has { cursor: pointer }
+.cl.hl { background: var(--tint); border-left-color: var(--c1) }
+.mk { display: inline-block; min-width: 1.6em; text-align: center; font-size: .78em; border-radius: 999px; background: var(--c1); color: var(--bg); padding: 0 4px; font-weight: 700; margin-left: 8px }
+.notes { display: grid; gap: 6px; margin-top: 12px }
+.nt { display: flex; gap: 10px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: .9rem; cursor: pointer; background: var(--bg) }
+.nt.hl { background: var(--tint); border-color: var(--c1) }
+.nt .mk { margin: 0; flex: none; height: 1.6em; line-height: 1.6em }
+
+/* tip() */
+.tip { position: fixed; z-index: 10; pointer-events: none; max-width: 320px; padding: 7px 10px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: .85rem; line-height: 1.45; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); opacity: 0; transition: opacity .1s }
+.tip.on { opacity: 1 }

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Wrap an explainer fragment in the base page and check its scripts.
+
+    assemble --title "<title>" --lang <fr|en|...> <fragment.html> <out.html>
+
+The fragment is what goes inside <main>: sections, figures, its own <style>
+(concept colour aliases, figure-specific rules), CDN <script src> tags, then
+its inline <script>s. base.css and base.js from this folder are inlined in
+<head>, so the page stays one self-contained file.
+
+Every inline script is syntax-checked with `node --check`; the exit status is
+1 and the errors are printed when one fails (the page is still written).
+"""
+
+import argparse
+import html
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PAGE = """<!DOCTYPE html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+{css}
+</style>
+<script>
+{js}
+</script>
+</head>
+<body>
+<main>
+{body}
+</main>
+</body>
+</html>
+"""
+INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
+
+
+def check_scripts(page):
+    """Return the `node --check` errors of every inline script, one string each."""
+    errors = []
+    for n, m in enumerate(INLINE_SCRIPT.finditer(page), 1):
+        line = page.count("\n", 0, m.start(1)) + 1
+        with tempfile.NamedTemporaryFile("w", suffix=".js") as f:
+            f.write(m.group(1))
+            f.flush()
+            r = subprocess.run(["node", "--check", f.name], capture_output=True, text=True)
+        if r.returncode:
+            msg = r.stderr.replace(f.name, f"script {n} (page line {line})")
+            keep = [s for s in msg.splitlines() if not s.startswith("    at ") and not s.startswith("Node.js v")]
+            errors.append("\n".join(keep).strip())
+    return errors
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--title", required=True)
+    p.add_argument("--lang", required=True)
+    p.add_argument("fragment", type=Path)
+    p.add_argument("out", type=Path)
+    a = p.parse_args()
+
+    body = a.fragment.read_text()
+    if re.search(r"<(html|head|body)\b", body, re.I):
+        sys.exit("assemble: the fragment holds only what goes inside <main>, no <html>/<head>/<body>")
+
+    page = PAGE.format(
+        lang=html.escape(a.lang),
+        title=html.escape(a.title),
+        css=(HERE / "base.css").read_text().strip(),
+        js=(HERE / "base.js").read_text().strip(),
+        body=body.strip(),
+    )
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(page)
+    print(f"wrote {a.out}")
+
+    errors = check_scripts(page)
+    for e in errors:
+        print(e, file=sys.stderr)
+    sys.exit(1 if errors else 0)
+
+
+if __name__ == "__main__":
+    main()

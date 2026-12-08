@@ -1,0 +1,2441 @@
+#!/usr/bin/env python3
+"""tickets: file a Ticket, validate the Worklist, print its state, guard /implement, close, search.
+
+What it does, and where it runs, is its help: HELP_ABOUT and the HELP_* texts below `main`'s.
+"""
+
+import argparse
+import csv
+import datetime
+import functools
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import unicodedata
+from collections import Counter
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+# Paths are written and printed from the project's root, whatever `docs` is on disk.
+DOCS = "docs"
+PROJECT_PART = "docs/agents/ticket-tracker.md"
+PROJECT_PART_IN_DOCS = "agents/ticket-tracker.md"
+TRACKER = "docs/tickets"
+COUNTER = "docs/tickets/.next-id"
+WORK = "docs/work"
+ARCHIVE = "docs/specs-archives"
+BRAINSTORMS = "docs/brainstorms"
+AFK_REPORT = "AFK-REPORT.md"
+
+CATEGORIES = ["bug", "enhancement", "refactor", "docs", "tests", "idea"]
+SIZES = ["S", "M", "L"]
+LABELS = [
+    "needs-triage",
+    "needs-investigation",
+    "needs-human",
+    "needs-grilling",
+    "ready-to-implement",
+    "rejected",
+]
+PRIORITIES = ["now", "next", "later"]
+ORIGINS = ["owner", "agent"]
+STATUSES = ["open", "claimed", "done"]
+# Ticket field -> (allowed values, or None for free text; whether it may be empty or absent).
+TICKET_FIELDS = {
+    "category": (CATEGORIES, False),
+    "size": (SIZES, True),
+    "triage": (LABELS, False),
+    "priority": (PRIORITIES, True),
+    "origin": (ORIGINS, False),
+    "filed": (None, False),
+    "from": (None, True),
+    "blocked_by": (None, True),
+}
+LAST_SECTION = {
+    "needs-human": "Waiting on",
+    "needs-grilling": "Open decisions",
+    "ready-to-implement": "Brief",
+    "rejected": "Rejected",
+}
+# A Ticket /implement built and reported: `needs-human`, this line in its `## Waiting on`.
+APPROVAL_START = "Approval of the build:"
+APPROVAL_FORM = "<first>..<last> on <branch>"
+APPROVAL_LINE = re.compile(re.escape(APPROVAL_START) + r" \S+\.\.\S+ on \S+")
+# What `tickets table` and `tickets guard` say of a built Ticket, before its build.
+BUILT_SAYS = "built, awaits your approval"
+# The mark of a point in a `needs-grilling` Ticket's `## Open decisions` that sends the Ticket
+# to /brainstorm: `<point>: *worth more brainstorming*`, ending the line. The other mark, fine
+# for grilling, leaves it to /grill, as no mark does.
+MORE_BRAINSTORMING = "worth more brainstorming"
+MORE_BRAINSTORMING_LINE = re.compile(
+    r":\s*[*_]*" + re.escape(MORE_BRAINSTORMING) + r"[*_]*\.?$", re.IGNORECASE
+)
+DEFAULT_NUMBERS = {"soft_cap": 5, "stale_days": 90, "diff_threshold": 8}
+SQUASH = "squash_on_close"
+PROJECT_FIELDS = ["areas", "end_gates", *DEFAULT_NUMBERS, SQUASH]
+SLUG_LENGTH = 60
+# What `table` shows as the next step of a state off the ladder of HELP_TABLE.
+OFF_LADDER = "`tickets check`"
+# ... and of a Work folder with no spec and no Task, which no skill takes up.
+FREE_FORM = "-"
+# A criterion only the user can check, which a Task may not hold: the user checks of a
+# Work folder are one list, `## User checks` in its plan.md.
+USER_MARK = "**User:**"
+
+
+class Stop(Exception):
+    """The command cannot run at all: the message goes to stderr and the exit code is 2."""
+
+
+class Refused(Exception):
+    """The command will not do what was asked: the message goes to stderr, the exit code is 1."""
+
+
+class Unreadable(Exception):
+    """A file's frontmatter cannot be read."""
+
+
+# Frontmatter: the small subset of YAML the standard uses.
+
+
+def strip_comment(line):
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"" and (index == 0 or line[index - 1] in " \t[,"):
+            quote = char
+        elif char == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+    return line
+
+
+def unquote(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1]
+    return value
+
+
+def parse_fields(lines):
+    """`key: scalar`, `key: [a, b]`, or `key:` followed by `- item` lines. An empty value is ""."""
+    fields = {}
+    key = None
+    for raw in lines:
+        line = strip_comment(raw).rstrip()
+        if not line.strip():
+            continue
+        item = re.match(r"\s*-\s+(.*)$", line)
+        if item and key is not None and (fields[key] == "" or isinstance(fields[key], list)):
+            if fields[key] == "":
+                fields[key] = []
+            fields[key].append(unquote(item.group(1)))
+            continue
+        pair = re.match(r"([A-Za-z_][\w-]*):(?:\s+(.*))?$", line)
+        if not pair:
+            raise Unreadable(f"unreadable frontmatter line: {raw.strip()}")
+        key, value = pair.group(1), (pair.group(2) or "").strip()
+        if value.startswith("[") and value.endswith("]"):
+            inner = value[1:-1].strip()
+            row = next(csv.reader([inner], skipinitialspace=True)) if inner else []
+            fields[key] = [unquote(cell) for cell in row]
+        else:
+            fields[key] = unquote(value)
+    return fields
+
+
+def read_text(path):
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise Unreadable("not UTF-8 text")
+
+
+def whole_number(text):
+    """The number written in plain digits, or None."""
+    return int(text) if re.fullmatch(r"[0-9]+", text) else None
+
+
+def read_markdown(path):
+    """Returns (frontmatter fields, body lines)."""
+    lines = read_text(path).splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise Unreadable("no frontmatter")
+    for end in range(1, len(lines)):
+        if lines[end].strip() == "---":
+            return parse_fields(lines[1:end]), lines[end + 1 :]
+    raise Unreadable("the frontmatter is not closed")
+
+
+def as_list(value):
+    """A list field's items; None when the value is not a list."""
+    if value == "":
+        return []
+    return value if isinstance(value, list) else None
+
+
+# The project, and the two git repos it may be spread over.
+
+# What git sets for a hook to name the repo it runs in: the script asks other repos too.
+REPO_VARIABLES = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+}
+
+
+def run_git(folder, *args):
+    """A git command's output, or None when it fails."""
+    env = {key: value for key, value in os.environ.items() if key not in REPO_VARIABLES}
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(folder), "-c", "core.quotePath=false", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    except FileNotFoundError:
+        raise Stop("git is not installed")
+    return result.stdout if result.returncode == 0 else None
+
+
+def git(folder, *args):
+    """A git command's output lines, or None when it fails."""
+    output = run_git(folder, *args)
+    return None if output is None else output.splitlines()
+
+
+def repo_root(folder):
+    """The root of the git repo a folder is in, or None."""
+    lines = git(folder, "rev-parse", "--show-toplevel")
+    return Path(lines[0]) if lines else None
+
+
+class Place(NamedTuple):
+    root: Optional[Path]  # the project's repo; None when it cannot be told from here
+    docs: Path
+
+
+def find_place():
+    here = repo_root(".")
+    if here is None:
+        raise Stop("not inside a git repository")
+    here = here.resolve()
+    cwd = Path.cwd().resolve()
+    for folder in [cwd, *cwd.parents]:
+        if (folder / PROJECT_PART_IN_DOCS).is_file():
+            # Run from inside `docs/`: the project is the repo around it, if it has one there.
+            around = repo_root(folder.parent)
+            if around and (around / DOCS).is_dir() and (around / DOCS).samefile(folder):
+                return Place(around, around / DOCS)
+            return Place(None, folder)
+        if folder == here:
+            break
+    return Place(here, here / DOCS)
+
+
+class WorklistRepo:
+    """The git repo holding `docs/` once links are resolved: it answers for the Worklist's files."""
+
+    def __init__(self, root, prefix):
+        self.root = root
+        self.prefix = prefix  # where `docs/` is in it, "" at its root
+
+    @classmethod
+    def of(cls, docs):
+        """The Worklist repo of that `docs/`, or None when no git repo versions it."""
+        real = docs.resolve()
+        root = repo_root(real) if real.is_dir() else None
+        if root is None:
+            return None
+        root = root.resolve()
+        prefix = real.relative_to(root).as_posix()
+        if prefix == ".":
+            return cls(root, "")
+        # A `docs/` the repo around it ignores is not versioned by it.
+        ignored = git(root, "check-ignore", "-q", "--", prefix) is not None
+        if ignored and not git(root, "ls-files", "--", prefix):
+            return None
+        return cls(root, prefix)
+
+    def name(self, shown):
+        """A path as this repo names it, from the path the script prints (`docs/...`)."""
+        rest = shown[len(DOCS) + 1 :]
+        return f"{self.prefix}/{rest}" if self.prefix else rest
+
+    def shown(self, name):
+        """The reverse of `name`."""
+        rest = name[len(self.prefix) + 1 :] if self.prefix else name
+        return f"{DOCS}/{rest}"
+
+    def entries(self, *args):
+        """What a git command run with `-z` lists, or None when it fails."""
+        output = run_git(self.root, *args)
+        return None if output is None else [entry for entry in output.split("\0") if entry]
+
+    def files(self, *args):
+        """The files a git command run with `-z` lists, as the script prints them."""
+        names = self.entries(*args)
+        return None if names is None else [self.shown(name) for name in names]
+
+
+NO_WORKLIST_REPO = "`docs/` is under no git repo: put `docs/` under git (`git init` there)"
+
+
+class Project:
+    """Where the project is and what its project part says. `problems` lists what is wrong in it."""
+
+    def __init__(self, place):
+        self.root = place.root
+        self.docs = place.docs
+        path = self.at(PROJECT_PART)
+        if not path.is_file():
+            raise Stop(f"no project part at {PROJECT_PART}: run /setup-ticket-tracker first")
+        self.problems = []
+        try:
+            fields, _ = read_markdown(path)
+        except Unreadable as error:
+            fields = {}
+            self.problems.append(str(error))
+        for name in fields:
+            if name not in PROJECT_FIELDS:
+                self.problems.append(f"unknown field `{name}`")
+        self.areas = as_list(fields.get("areas", "")) or []
+        if not self.areas:
+            self.problems.append("`areas` must list at least one Area")
+        self.end_gates = as_list(fields.get("end_gates", ""))
+        if self.end_gates is None:
+            self.end_gates = []
+            self.problems.append("`end_gates` must be a list")
+        self.numbers = dict(DEFAULT_NUMBERS)
+        for name in DEFAULT_NUMBERS:
+            value = fields.get(name, "")
+            if value == "":
+                continue
+            number = whole_number(value) if isinstance(value, str) else None
+            if number:
+                self.numbers[name] = number
+            else:
+                self.problems.append(f"`{name}` must be a whole number above zero")
+        squash = fields.get(SQUASH, "")
+        if squash not in ("", "true", "false"):
+            self.problems.append(f"`{SQUASH}` must be true or false")
+        self.squash_on_close = squash != "false"
+
+    def at(self, shown):
+        """The file or folder behind a path written from the project's root (`docs/...`)."""
+        return self.docs / shown[len(DOCS) + 1 :]
+
+    def relative(self, path):
+        return f"{DOCS}/{path.relative_to(self.docs).as_posix()}"
+
+    @functools.cached_property
+    def worklist_repo(self):
+        """The Worklist repo, or None when `docs/` is under no git repo."""
+        return WorklistRepo.of(self.docs)
+
+    @functools.cached_property
+    def branches(self):
+        """The project repo's branches and worktrees; none when it cannot be told from here."""
+        return Branches(None, [], []) if self.root is None else branches_of(self.root)
+
+
+# new
+
+
+def slugify(title):
+    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    if len(slug) > SLUG_LENGTH:
+        slug = slug[: SLUG_LENGTH + 1].rsplit("-", 1)[0][:SLUG_LENGTH]
+    return slug
+
+
+def load_counter(project):
+    """Returns (the next Ticket number, None), or (None, what is wrong with the counter file)."""
+    path = project.at(COUNTER)
+    if not path.is_file():
+        return None, "the counter is missing"
+    try:
+        text = read_text(path).strip()
+    except Unreadable as error:
+        return None, str(error)
+    number = whole_number(text)
+    if not number:
+        return None, f"must hold the next Ticket number, found: {text!r}"
+    return number, None
+
+
+def command_new(project, args):
+    if project.problems:
+        raise Stop(f"{PROJECT_PART}: " + "; ".join(project.problems))
+    if args.area not in project.areas:
+        raise Stop(
+            f"unknown Area {args.area!r}: {PROJECT_PART} lists {', '.join(project.areas)}"
+        )
+    title = " ".join(args.title.split())
+    slug = slugify(title)
+    if not slug:
+        raise Stop("the title needs at least one letter or digit")
+    number, problem = load_counter(project)
+    if problem:
+        raise Stop(f"{COUNTER}: {problem}; run /setup-ticket-tracker first")
+    path = project.at(TRACKER) / args.area / f"T-{number}-{slug}.md"
+    priority = " later" if args.category == "idea" else ""
+    text = (
+        "---\n"
+        f"category: {args.category}\n"
+        "size:\n"
+        "triage: needs-triage\n"
+        f"priority:{priority}\n"
+        f"origin: {args.origin}\n"
+        f"filed: {datetime.date.today().isoformat()}\n"
+        "blocked_by: []\n"
+        "---\n"
+        f"# T-{number}: {title}\n"
+    )
+    # The counter moves first: a failure after it wastes an ID, which is better than reusing one.
+    project.at(COUNTER).write_text(f"{number + 1}\n", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    print(project.relative(path))
+    return 0
+
+
+# check
+
+
+def is_date(value):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def without_code(body):
+    """The body's lines, each line of a code block replaced by a placeholder."""
+    fence = None
+    for line in body:
+        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            if mark and mark.group(1).startswith(fence):
+                fence = None
+            yield "(code)"
+        elif mark:
+            fence = mark.group(1)
+            yield "(code)"
+        else:
+            yield line
+
+
+def outline(body):
+    """Returns [(section name, its lines)] for the `## ` sections."""
+    sections = []
+    for line in without_code(body):
+        if line.startswith("## "):
+            sections.append((line[3:].strip(), []))
+        elif sections:
+            sections[-1][1].append(line)
+    return sections
+
+
+def last_section(body):
+    """The name and the lines of the last `## ` section, (None, []) when there is none."""
+    sections = outline(body)
+    return sections[-1] if sections else (None, [])
+
+
+# An acceptance criterion: its box, then its text.
+CRITERION = re.compile(r"\s*[-*] \[([ xX])\] (\S.*)")
+
+
+def has_criterion(lines):
+    return any(CRITERION.match(line) for line in lines)
+
+
+def criteria(body):
+    """(ticked, text) of each acceptance criterion."""
+    found = (CRITERION.match(line) for line in without_code(body))
+    return [(match.group(1) != " ", match.group(2).strip()) for match in found if match]
+
+
+def unticked_criteria(body):
+    """The text of each acceptance criterion whose box is not ticked."""
+    return [text for ticked, text in criteria(body) if not ticked]
+
+
+def check_title(body, start):
+    first = next((line for line in body if line.strip()), "")
+    if not first.startswith(start) or not first[len(start) :].strip():
+        yield f"the body must start with the title `{start}...`"
+
+
+def check_ticket_ids(name, value, open_numbers):
+    """Yields what is wrong in a field that lists open Tickets (`blocked_by`, `closes`).
+
+    With no `open_numbers`, only the form of the IDs is checked.
+    """
+    items = as_list(value)
+    if items is None:
+        yield f"`{name}` must be a list of Ticket IDs, like [T-3, T-8]"
+        return
+    for item in items:
+        match = re.fullmatch(r"T-([0-9]+)", item)
+        if not match:
+            yield f"`{name}` names `{item}`, which is not a Ticket ID like T-3"
+        elif open_numbers is not None and int(match.group(1)) not in open_numbers:
+            yield f"`{name}` names {item}, which is not an open Ticket"
+
+
+def check_label(label, size, body):
+    """Yields what a Ticket's label requires of it and is not there."""
+    wanted = LAST_SECTION.get(label) if isinstance(label, str) else None
+    if wanted:
+        name, lines = last_section(body)
+        if name != wanted:
+            yield f"`{label}` needs `## {wanted}` as the last section"
+        elif not any(line.strip() for line in lines):
+            yield f"`## {wanted}` is empty"
+        elif label == "ready-to-implement" and not has_criterion(lines):
+            yield f"`## {wanted}` has no acceptance criterion (a `- [ ]` line)"
+        elif label == "needs-human" and any(
+            line.strip().startswith(APPROVAL_START) and not APPROVAL_LINE.fullmatch(line.strip())
+            for line in lines
+        ):
+            yield f"the approval line must read `{APPROVAL_START} {APPROVAL_FORM}`"
+    if label == "ready-to-implement" and size not in ("S", "M"):
+        yield "`ready-to-implement` needs size S or M"
+
+
+def one_value(fields, name):
+    """A field's value when it is one value, "" when it is empty, absent or a list."""
+    value = fields.get(name, "")
+    return value if isinstance(value, str) else ""
+
+
+class Ticket:
+    def __init__(self, path, number):
+        self.path = path
+        self.number = number
+        self.unreadable = None
+        try:
+            self.fields, self.body = read_markdown(path)
+        except Unreadable as error:
+            self.fields, self.body = {}, []
+            self.unreadable = str(error)
+
+    @property
+    def is_open(self):
+        return self.fields.get("triage") != "rejected"
+
+    def text(self, name):
+        return one_value(self.fields, name)
+
+    def open_blockers(self, open_numbers):
+        """The numbers in `blocked_by` that are open Tickets."""
+        numbers = ticket_numbers(self.fields.get("blocked_by", ""))
+        return [number for number in numbers if number in open_numbers]
+
+    @property
+    def title(self):
+        first = next((line for line in self.body if line.strip()), "")
+        match = re.match(rf"# T-{self.number}:\s*(\S.*)", first)
+        return match.group(1).strip() if match else self.path.stem
+
+    def label_section(self, label):
+        """The stripped lines of the section `label` requires, [] for a Ticket of another label
+        or with another last section."""
+        name, lines = last_section(self.body)
+        if self.text("triage") != label or name != LAST_SECTION[label]:
+            return []
+        return [line.strip() for line in lines]
+
+    @property
+    def build(self):
+        """`<first>..<last> on <branch>` of a built Ticket's approval line, None for any other."""
+        if self.text("size") != "S":
+            return None
+        lines = self.label_section("needs-human")
+        line = next((line for line in lines if APPROVAL_LINE.fullmatch(line)), None)
+        return line and line[len(APPROVAL_START) :].strip()
+
+    @property
+    def build_branch(self):
+        """The branch a built Ticket's approval line names, None for any other Ticket."""
+        return self.build and self.build.rsplit(" on ", 1)[1]
+
+    @property
+    def to_brainstorm(self):
+        """Whether a `needs-grilling` Ticket has a point marked worth more brainstorming."""
+        lines = self.label_section("needs-grilling")
+        return any(MORE_BRAINSTORMING_LINE.search(line) for line in lines)
+
+
+def check_ticket(ticket, open_numbers):
+    """Yields what breaks the standard in one Ticket."""
+    if ticket.unreadable:
+        yield ticket.unreadable
+        return
+    fields = ticket.fields
+    for name in fields:
+        if name not in TICKET_FIELDS:
+            yield f"unknown field `{name}`"
+    for name, (allowed, may_be_empty) in TICKET_FIELDS.items():
+        value = fields.get(name, "")
+        if value == "":
+            if not may_be_empty:
+                yield f"`{name}` is empty"
+        elif name == "blocked_by":
+            continue
+        elif not isinstance(value, str):
+            yield f"`{name}` must be one value, not a list"
+        elif allowed and value not in allowed:
+            yield f"`{name}` is `{value}`, expected one of: {', '.join(allowed)}"
+    if isinstance(fields.get("filed"), str) and fields["filed"] and not is_date(fields["filed"]):
+        yield f"`filed` is `{fields['filed']}`, expected a date like 2026-11-02"
+
+    yield from check_ticket_ids("blocked_by", fields.get("blocked_by", ""), open_numbers)
+    yield from check_title(ticket.body, f"# T-{ticket.number}: ")
+
+    yield from check_label(fields.get("triage"), fields.get("size"), ticket.body)
+
+
+def check_tracker(project):
+    """Returns (violations as (path, message), numbers of the open Tickets)."""
+    violations = []
+    tracker = project.at(TRACKER)
+
+    counter, problem = load_counter(project)
+    if problem:
+        violations.append((COUNTER, problem))
+
+    tickets = []
+    entries = sorted(tracker.iterdir()) if tracker.is_dir() else []
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        if entry.is_file() and entry.suffix == ".md":
+            violations.append((project.relative(entry), "a Ticket must sit in an Area folder"))
+        if not entry.is_dir():
+            continue
+        files = sorted(path for path in entry.rglob("*.md") if path.is_file())
+        if files and entry.name not in project.areas:
+            violations.append(
+                (project.relative(entry), f"this Area is not listed in {PROJECT_PART}")
+            )
+        for path in files:
+            match = re.fullmatch(r"T-([0-9]+)-.+\.md", path.name)
+            if path.parent != entry:
+                violations.append(
+                    (project.relative(path), "a Ticket must sit directly in its Area folder")
+                )
+            elif match:
+                tickets.append(Ticket(path, int(match.group(1))))
+            else:
+                violations.append((project.relative(path), "not named T-<n>-<slug>.md"))
+
+    open_numbers = {ticket.number for ticket in tickets if ticket.is_open}
+    first_holder = {}
+    for ticket in tickets:
+        path = project.relative(ticket.path)
+        holder = first_holder.setdefault(ticket.number, path)
+        if holder != path:
+            violations.append((path, f"T-{ticket.number} is also {holder}"))
+        if counter is not None and ticket.number >= counter:
+            violations.append(
+                (path, f"T-{ticket.number} is not below the counter ({COUNTER} holds {counter})")
+            )
+        violations.extend((path, message) for message in check_ticket(ticket, open_numbers))
+    return violations, open_numbers
+
+
+def check_task(path, number, tasks):
+    """Yields what breaks the standard in one Task. `tasks` maps the folder's numbers to paths."""
+    try:
+        fields, body = read_markdown(path)
+    except Unreadable as error:
+        yield str(error)
+        return
+    status = fields.get("status", "")
+    if status == "":
+        yield "`status` is empty"
+    elif not isinstance(status, str) or status not in STATUSES:
+        yield f"`status` is `{status}`, expected one of: {', '.join(STATUSES)}"
+
+    blocked_by = as_list(fields.get("blocked_by", ""))
+    if blocked_by is None:
+        yield "`blocked_by` must be a list of Task numbers, like [1, 2]"
+    else:
+        for item in blocked_by:
+            blocker = whole_number(item)
+            if blocker is None:
+                yield f"`blocked_by` names `{item}`, which is not a Task number like 03"
+            elif blocker not in tasks:
+                yield f"`blocked_by` names Task {blocker:02d}, which is not in this Work folder"
+
+    yield from check_title(body, f"# {number}: ")
+    if not has_criterion(without_code(body)):
+        yield "no acceptance criterion (a `- [ ]` line)"
+    for _, text in criteria(body):
+        if text.startswith(USER_MARK):
+            yield (
+                f"a Task holds no `{USER_MARK}` criterion: the user checks are a list "
+                f"under `## User checks` in plan.md: {text}"
+            )
+
+
+def check_spec(path, open_numbers):
+    try:
+        fields, _ = read_markdown(path)
+    except Unreadable as error:
+        yield str(error)
+        return
+    date = fields.get("date", "")
+    if date == "":
+        yield "`date` is empty"
+    elif not isinstance(date, str) or not is_date(date):
+        yield f"`date` is `{date}`, expected a date like 2026-11-02"
+    yield from check_ticket_ids("closes", fields.get("closes", ""), open_numbers)
+
+
+def check_work(project, open_numbers):
+    violations = []
+    work = project.at(WORK)
+    folders = sorted(path for path in work.iterdir() if path.is_dir()) if work.is_dir() else []
+    for folder in folders:
+        if folder.name.startswith("."):
+            continue
+        tasks = {}
+        files = []
+        for path in sorted(path for path in folder.glob("*.md") if path.is_file()):
+            match = re.fullmatch(r"([0-9]+)-.+\.md", path.name)
+            if not match:
+                continue
+            if len(match.group(1)) < 2:
+                violations.append((project.relative(path), "a Task is named NN-<slug>.md"))
+                continue
+            holder = tasks.setdefault(int(match.group(1)), path)
+            if holder != path:
+                violations.append(
+                    (
+                        project.relative(path),
+                        f"Task {match.group(1)} is also {project.relative(holder)}",
+                    )
+                )
+            files.append((path, match.group(1)))
+        # A folder of free-form files needs no spec: Tasks are what is cut from one.
+        spec = folder / "spec.md"
+        if spec.is_file():
+            path = project.relative(spec)
+            violations.extend((path, message) for message in check_spec(spec, open_numbers))
+        elif tasks:
+            message = "a Work folder with Tasks needs a spec.md"
+            violations.append((project.relative(folder), message))
+        for path, number in files:
+            relative = project.relative(path)
+            violations.extend((relative, message) for message in check_task(path, number, tasks))
+    return violations
+
+
+def violations_of(project):
+    """Every violation of the standard in the Worklist, as sorted `<path>: <what is wrong>` lines."""
+    violations = [(PROJECT_PART, problem) for problem in project.problems]
+    tracker_violations, open_numbers = check_tracker(project)
+    violations += tracker_violations
+    violations += check_work(project, open_numbers)
+    ordered = sorted(violations, key=lambda violation: violation[0])
+    return [f"{path}: {message}" for path, message in ordered]
+
+
+def command_check(project, args):
+    violations = violations_of(project)
+    for line in violations:
+        print(line)
+    return 1 if violations else 0
+
+
+# The Worklist, as `table` and `close` read it. `check` does its own stricter walk.
+
+
+def ticket_number(text):
+    """The number of a Ticket ID like T-3, or None."""
+    match = re.fullmatch(r"T-([0-9]+)", text)
+    return int(match.group(1)) if match else None
+
+
+def ticket_numbers(value):
+    """The Ticket numbers in a list field, skipping whatever is not an ID."""
+    numbers = (ticket_number(item) for item in as_list(value) or [])
+    return [number for number in numbers if number is not None]
+
+
+def ticket_ids(numbers):
+    """The numbers as Ticket IDs on one line, like `T-3 T-8`."""
+    return " ".join(f"T-{number}" for number in numbers)
+
+
+def load_tickets(project):
+    """Every Ticket filed directly in a folder of the Tracker."""
+    tracker = project.at(TRACKER)
+    tickets = []
+    for area in sorted(tracker.iterdir()) if tracker.is_dir() else []:
+        if not area.is_dir() or area.name.startswith("."):
+            continue
+        for path in sorted(area.glob("T-*.md")):
+            match = re.fullmatch(r"T-([0-9]+)-.+\.md", path.name)
+            if match and path.is_file():
+                tickets.append(Ticket(path, int(match.group(1))))
+    return tickets
+
+
+class Task(NamedTuple):
+    number: str  # as written in the file name
+    path: Path
+    status: Optional[str]  # None when it cannot be read or is not a known status
+    unticked: list  # the acceptance criteria still to check, as written
+
+
+class WorkFolder:
+    def __init__(self, path):
+        self.path = path
+        self.slug = path.name
+        self.spec = path / "spec.md"
+        self.problem = None
+        self.fields = {}
+        if self.spec.is_file():
+            try:
+                self.fields, _ = read_markdown(self.spec)
+            except Unreadable as error:
+                self.problem = f"spec.md: {error}"
+        self.tasks = []
+        for file in sorted(path.glob("*.md")):
+            match = re.fullmatch(r"([0-9]{2,})-.+\.md", file.name)
+            if not match or not file.is_file():
+                continue
+            try:
+                fields, body = read_markdown(file)
+            except Unreadable:
+                fields, body = {}, []
+            status = fields.get("status")
+            known = isinstance(status, str) and status in STATUSES
+            unticked = unticked_criteria(body)
+            self.tasks.append(Task(match.group(1), file, status if known else None, unticked))
+        if not self.spec.is_file() and self.tasks:
+            self.problem = "Tasks and no spec.md"
+
+    @property
+    def free_form(self):
+        """No spec and no Task: notes kept while some work goes on, outside the ladder."""
+        return not self.spec.is_file() and not self.tasks
+
+    @property
+    def closes(self):
+        return ticket_numbers(self.fields.get("closes", ""))
+
+    def count(self, status):
+        return sum(1 for task in self.tasks if task.status == status)
+
+    @property
+    def unfinished(self):
+        """The Tasks that are not `done`."""
+        return [task for task in self.tasks if task.status != "done"]
+
+    @property
+    def unticked(self):
+        """The acceptance criteria still to check, as (Task, criterion)."""
+        return [(task, criterion) for task in self.tasks for criterion in task.unticked]
+
+
+def load_work(project):
+    work = project.at(WORK)
+    folders = sorted(work.iterdir()) if work.is_dir() else []
+    return [WorkFolder(path) for path in folders if path.is_dir() and not path.name.startswith(".")]
+
+
+# table
+
+
+# The ladder of HELP_TABLE, one table per kind. A state it does not have is one
+# `check` reports.
+
+
+class TicketStep(NamedTuple):
+    cell: str  # the `Next` column of `table`
+    skill: Optional[str]  # what the `Next:` line runs for the Ticket, None when it is no skill
+
+
+# By label, then by size where the size decides ("" for any size). `{id}` is the Ticket's ID.
+TICKET_STEPS = {
+    "needs-triage": {"": TicketStep("/quiz-triage", None)},
+    "needs-investigation": {"": TicketStep("/triage {id}", "/triage {id}")},
+    "needs-human": {"": TicketStep("the user", None)},
+    "needs-grilling": {"": TicketStep("/grill {id}", "/grill {id}")},
+    "ready-to-implement": {
+        "S": TicketStep("/implement {id}", "/implement {id}"),
+        "M": TicketStep("/to-spec", "/to-spec {id}"),
+    },
+    "rejected": {"": TicketStep("-", None)},
+}
+# A built Ticket, `needs-human` with the approval line: /implement closes it.
+BUILT_STEP = TicketStep("/implement {id}", "/implement {id}")
+# A `needs-grilling` Ticket with a point marked worth more brainstorming.
+BRAINSTORM_STEP = TicketStep("/brainstorm {id}", "/brainstorm {id}")
+
+
+def ticket_step(ticket):
+    """A Ticket's row of the table, its ID filled in."""
+    if ticket.build:
+        by_size = {"": BUILT_STEP}
+    elif ticket.to_brainstorm:
+        by_size = {"": BRAINSTORM_STEP}
+    else:
+        by_size = TICKET_STEPS.get(ticket.text("triage"), {})
+    found = by_size.get(ticket.text("size")) or by_size.get("") or TicketStep(OFF_LADDER, None)
+    name = f"T-{ticket.number}"
+    return TicketStep(found.cell.format(id=name), found.skill and found.skill.format(id=name))
+
+
+def ticket_next(ticket):
+    """A Ticket's next step, as the `Next` column shows it."""
+    return ticket_step(ticket).cell
+
+
+class FolderStep(NamedTuple):
+    cell: str  # the `Next` column of `table`
+    rank: int  # in the `Next:` line, finishing before starting
+    skill: str  # what the `Next:` line runs on the Work folder
+    reason: str
+
+
+# `{slug}` is the Work folder's.
+FOLDER_STEPS = {
+    "done": FolderStep(
+        "the user's approval, then the Close-out",
+        0,
+        "/implement-spec",
+        "every Task of {slug} is done, what is left is the review, the End gates and "
+        "your approval",
+    ),
+    "claimed": FolderStep(
+        "/implement-spec", 1, "/implement-spec", "{slug} has a claimed Task ({counts})"
+    ),
+    "open": FolderStep(
+        "/implement-spec", 2, "/implement-spec", "{slug} has Tasks to build ({counts})"
+    ),
+    "no Tasks": FolderStep("/to-spec {slug}", 3, "/to-spec", "{slug} has a spec and no Tasks yet"),
+}
+
+
+def folder_row(folder):
+    """A Work folder's row of the table, None off the ladder or free-form."""
+    if folder.free_form or folder.problem or any(task.status is None for task in folder.tasks):
+        return None
+    if not folder.tasks:
+        return FOLDER_STEPS["no Tasks"]
+    if not folder.unfinished:
+        return FOLDER_STEPS["done"]
+    return FOLDER_STEPS["claimed" if folder.count("claimed") else "open"]
+
+
+def folder_next(folder):
+    """A Work folder's next step, as the `Next` column shows it."""
+    if folder.free_form:
+        return FREE_FORM
+    row = folder_row(folder)
+    return row.cell.format(slug=folder.slug) if row else OFF_LADDER
+
+
+def stale_paths(project):
+    """The committed files of the Tracker that no commit has touched for the stale delay."""
+    repo = project.worklist_repo
+    if repo is None:
+        return set()
+    tracker = repo.name(TRACKER)
+    committed = repo.files("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", tracker)
+    since = f"--since={project.numbers['stale_days']}.days.ago"
+    fresh = repo.files("log", since, "-z", "--name-only", "--format=", "--", tracker)
+    if committed is None or fresh is None:
+        return set()
+    return set(committed) - set(fresh)
+
+
+def uncommitted_paths(project):
+    """The files of the Tracker, the Work folders and the brainstorms that differ from the last
+    commit."""
+    repo = project.worklist_repo
+    if repo is None:
+        return []
+    folders = [repo.name(TRACKER), repo.name(WORK), repo.name(BRAINSTORMS)]
+    options = ["--porcelain", "-z", "--no-renames", "--untracked-files=all"]
+    entries = repo.entries("status", *options, "--", *folders) or []
+    # Each entry is two status letters, a space, then the path.
+    return sorted({repo.shown(entry[3:]) for entry in entries})
+
+
+def default_branch(root):
+    """The local default branch, or None when it cannot be told."""
+    names = []
+    remote_head = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if remote_head:
+        names.append(remote_head[0].split("/", 1)[-1])
+    names += ["main", "master"]
+    for name in names:
+        if git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}") is not None:
+            return name
+    return None
+
+
+def is_merged(root, default, branch):
+    """Whether a branch brings nothing its default branch lacks: merged, rebased or
+    cherry-picked (no `+` line from `git cherry`), or squash-merged (merging it changes no file).
+    The test of `cleanup`, so the `Next:` line proposes it only where it would clean."""
+    cherry = git(root, "cherry", default, branch)
+    if cherry is not None and not any(line.startswith("+") for line in cherry):
+        return True
+    merge = git(root, "merge-tree", "--write-tree", default, branch)
+    tree = git(root, "rev-parse", f"{default}^{{tree}}")
+    return bool(merge and tree) and merge[0] == tree[0]
+
+
+class Branch(NamedTuple):
+    name: str
+    merged: bool
+    worktree: Optional[str]  # a worktree besides the main one that has it checked out
+
+
+class Worktree(NamedTuple):
+    path: str
+    branch: Optional[str]  # None when detached
+
+
+class Branches(NamedTuple):
+    """The project repo's local branches, the default one aside, and its worktrees."""
+
+    default: Optional[str]  # None when it cannot be told: no branch is then listed
+    local: list
+    worktrees: list  # the main worktree first
+    problem: Optional[str] = None  # why the branches were not checked, for Unfinished work
+
+
+NO_DEFAULT_BRANCH = "no default branch found (main, master): unmerged branches not checked"
+
+
+def branches_of(root):
+    """The branches and worktrees of the repo at `root`; no branch before its first commit."""
+    worktrees = []
+    for line in git(root, "worktree", "list", "--porcelain") or []:
+        if line.startswith("worktree "):
+            worktrees.append(Worktree(line[len("worktree ") :], None))
+        elif line.startswith("branch refs/heads/") and worktrees:
+            worktrees[-1] = worktrees[-1]._replace(branch=line[len("branch refs/heads/") :])
+    if git(root, "rev-parse", "--verify", "--quiet", "HEAD") is None:
+        return Branches(None, [], worktrees)
+    default = default_branch(root)
+    if default is None:
+        return Branches(None, [], worktrees, NO_DEFAULT_BRANCH)
+    checked_out = {worktree.branch: worktree.path for worktree in worktrees[1:]}
+    names = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/") or []
+    local = [
+        Branch(name, is_merged(root, default, name), checked_out.get(name))
+        for name in names
+        if name != default
+    ]
+    return Branches(default, local, worktrees)
+
+
+def unfinished_signals(project, folders):
+    signals = []
+    for folder in folders:
+        for task in folder.tasks:
+            if task.status == "claimed":
+                signals.append(f"claimed Task: {folder.slug}/{task.number}")
+
+    if project.worklist_repo is None:
+        signals.append(NO_WORKLIST_REPO)
+    else:
+        signals += [f"uncommitted: {path}" for path in uncommitted_paths(project)]
+
+    root = project.root
+    if root is None:
+        signals.append("run from inside the Worklist repo: branches and worktrees not checked")
+        return signals
+    branches = project.branches
+    if branches.problem:
+        signals.append(branches.problem)
+    for branch in branches.local:
+        state = "merged" if branch.merged else "not merged"
+        signals.append(f"branch {state} into {branches.default}: {branch.name}")
+    merged = {
+        branch.worktree: f" (on {branch.name}, merged into {branches.default})"
+        for branch in branches.local
+        if branch.merged and branch.worktree
+    }
+    for worktree in branches.worktrees[1:]:
+        signals.append(f"worktree: {worktree.path}{merged.get(worktree.path, '')}")
+
+    # The main worktree too: the report is never committed, so it stays where it was written.
+    main = [worktree.path for worktree in branches.worktrees[:1]]
+    if any((Path(place) / AFK_REPORT).exists() for place in [root, *main]):
+        signals.append(f"leftover {AFK_REPORT}")
+    return signals
+
+
+def print_rows(header, rows):
+    def line(cells):
+        return "| " + " | ".join(str(cell).replace("|", "\\|") or "-" for cell in cells) + " |"
+
+    print(line(header))
+    print(line(["---"] * len(header)))
+    for row in rows:
+        print(line(row))
+
+
+def print_list(heading, lines):
+    print(f"\n## {heading}\n")
+    for line in lines:
+        print(f"- {line}")
+    if not lines:
+        print("None.")
+
+
+class Worklist:
+    """The Tickets and the Work folders, with what `table` says of each."""
+
+    def __init__(self, project):
+        self.project = project
+        self.tickets = load_tickets(project)
+        self.folders = load_work(project)
+        self.open_tickets = self.ordered(ticket for ticket in self.tickets if ticket.is_open)
+        self.open_numbers = {ticket.number for ticket in self.open_tickets}
+        self.stale = stale_paths(project)
+        self.in_progress = {}
+        for folder in self.folders:
+            for number in folder.closes:
+                self.in_progress.setdefault(number, []).append(folder)
+
+    @staticmethod
+    def ordered(tickets):
+        """The Tickets in the table's order: `now` first, then by number."""
+
+        def order(ticket):
+            priority = ticket.text("priority")
+            rank = PRIORITIES.index(priority) if priority in PRIORITIES else len(PRIORITIES)
+            return rank, ticket.number
+
+        return sorted(tickets, key=order)
+
+    @property
+    def untriaged(self):
+        return sum(1 for ticket in self.open_tickets if ticket.text("triage") == "needs-triage")
+
+    def blockers(self, ticket):
+        return ticket.open_blockers(self.open_numbers)
+
+    def holders(self, ticket):
+        """The Work folders whose spec names the Ticket in `closes`."""
+        return self.in_progress.get(ticket.number, [])
+
+    def is_stale(self, ticket):
+        return ticket.is_open and self.project.relative(ticket.path) in self.stale
+
+    def flags(self, ticket):
+        flags = []
+        blockers = self.blockers(ticket)
+        if blockers:
+            flags.append("blocked by " + ticket_ids(blockers))
+        holders = self.holders(ticket)
+        if holders:
+            flags.append("in progress in " + " ".join(folder.slug for folder in holders))
+        if self.is_stale(ticket):
+            flags.append("stale")
+        return flags
+
+
+# The `Next:` line of `table`: the one skill to run, by the ranking of HELP_TABLE.
+
+
+class Step(NamedTuple):
+    command: str
+    reason: str
+
+
+class Lead(NamedTuple):
+    """Where a Ticket given to `table` leads: to a step, or to none and why."""
+
+    step: Optional[Step]
+    rank: int  # 0 for a skill of the ladder, 1 for a Ticket off the ladder
+    why: str = ""
+
+
+def untriaged_tickets(count):
+    noun = "Ticket is" if count == 1 else "Tickets are"
+    return f"{count} {noun} untriaged"
+
+
+def stale_tracker(count):
+    return f"{untriaged_tickets(count)}, the Tracker is stale"
+
+
+def folder_step(folder):
+    """Returns (rank, step) for a Work folder, finishing before starting; None off the ladder."""
+    row = folder_row(folder)
+    if row is None:
+        return None
+    counts = ", ".join(f"{folder.count(status)} {status}" for status in STATUSES)
+    reason = row.reason.format(slug=folder.slug, counts=counts)
+    return row.rank, Step(f"{row.skill} {folder.slug}", reason)
+
+
+def own_step(ticket):
+    """The step of a Ticket with no flag whose next step is a skill, or None."""
+    name = f"T-{ticket.number}"
+    label, size = ticket.text("triage"), ticket.text("size")
+    command = ticket_step(ticket).skill
+    if not command:
+        return None
+    if ticket.build:
+        return Step(command, f"{name} is {BUILT_SAYS}: {ticket.build}")
+    parts = [f"{name} is `{label}`"]
+    if size:
+        parts.append(f"size {size}")
+    if ticket.text("priority"):
+        parts.append(f"priority `{ticket.text('priority')}`")
+    reason = ", ".join(parts) + ", with no flag"
+    if ticket.to_brainstorm:
+        reason += f", and a point is {MORE_BRAINSTORMING}"
+    return Step(command, reason)
+
+
+def off_ladder_step(ticket):
+    name = f"T-{ticket.number}"
+    reason = f"{name} is off the ladder, `tickets check` says what is wrong with it"
+    return Step(f"/triage {name}", reason)
+
+
+def finishing_first(tickets):
+    """The Tickets in the table's order, the built ones first: finishing before starting."""
+    return sorted(tickets, key=lambda ticket: ticket.build is None)
+
+
+def cleanup_step(worklist):
+    """The first merged branch, in the order git lists them, as a step for /cleanup. A branch
+    whose Work folder is still there is passed over: /cleanup refuses it until the Close-out.
+    So is one a built Ticket's approval line names: /implement comes back to that build."""
+    branches = worklist.project.branches
+    kept = {folder.slug for folder in worklist.folders}
+    kept |= {ticket.build_branch for ticket in worklist.open_tickets if ticket.build}
+    for branch in branches.local:
+        if branch.merged and branch.name not in kept:
+            reason = f"branch {branch.name} is merged into {branches.default}"
+            if branch.worktree:
+                reason += f", its worktree is {branch.worktree}"
+            return Step(f"/cleanup {branch.name}", reason)
+    return None
+
+
+def worklist_step(worklist):
+    """The one step for the whole Worklist: the first rule that applies."""
+    if worklist.untriaged:
+        return Step("/quiz-triage", stale_tracker(worklist.untriaged))
+    ranked = [pair for pair in map(folder_step, worklist.folders) if pair]
+    if ranked:
+        return min(ranked, key=lambda pair: pair[0])[1]
+    step = cleanup_step(worklist)
+    if step:
+        return step
+    for ticket in finishing_first(worklist.open_tickets):
+        step = None if worklist.flags(ticket) else own_step(ticket)
+        if step:
+            return step
+    for ticket in worklist.open_tickets:
+        if ticket_next(ticket) == OFF_LADDER:
+            return off_ladder_step(ticket)
+    if worklist.open_tickets or any(not folder.free_form for folder in worklist.folders):
+        return Step(
+            "/quiz-triage",
+            "nothing open leads to a skill, a triage pass goes back over every open Ticket",
+        )
+    return Step("/brainstorm", "the Worklist is empty")
+
+
+def lead_of(worklist, ticket, seen=()):
+    """Where one Ticket leads: a blocked one through its first open blocker, one in progress
+    through its Work folder."""
+    name = f"T-{ticket.number}"
+    if not ticket.is_open:
+        return Lead(None, 0, f"{name} is rejected")
+    if ticket_next(ticket) == OFF_LADDER:
+        return Lead(off_ladder_step(ticket), 1)
+    if worklist.is_stale(ticket):
+        return Lead(None, 0, f"{name} is stale, yours to decide")
+    blockers = worklist.blockers(ticket)
+    if blockers:
+        blocker = f"T-{blockers[0]}"
+        if blockers[0] in seen or blockers[0] == ticket.number:
+            return Lead(None, 0, f"{name} is blocked by {blocker}, in a loop")
+        first = next(other for other in worklist.open_tickets if other.number == blockers[0])
+        lead = lead_of(worklist, first, (*seen, ticket.number))
+        if lead.step is None:
+            return Lead(None, 0, f"{name} is blocked by {blocker}: {lead.why}")
+        reason = f"{name} is blocked by {blocker}: {lead.step.reason}"
+        return Lead(Step(lead.step.command, reason), lead.rank)
+    holders = worklist.holders(ticket)
+    if holders:
+        ranked = [(folder_step(folder), folder) for folder in holders]
+        on_ladder = [(pair[0], pair[1], folder) for pair, folder in ranked if pair]
+        if not on_ladder:
+            slugs = " ".join(folder.slug for folder in holders)
+            return Lead(None, 0, f"{name} is in progress in {slugs}, which is off the ladder")
+        _, step, folder = min(on_ladder, key=lambda found: found[0])
+        reason = f"{name} is in progress in {folder.slug}: {step.reason}"
+        return Lead(Step(step.command, reason), 0)
+    step = own_step(ticket)
+    if step:
+        return Lead(step, 0)
+    # What is left is `needs-human`: an untriaged Ticket makes the Tracker stale, which comes first.
+    return Lead(None, 0, f"{name} waits on the user")
+
+
+def given_step(worklist, given):
+    """The one step for the Tickets given, in the table's order, against the whole Worklist."""
+    if worklist.untriaged:
+        waiting = [ticket.number for ticket in given if ticket.is_open]
+        verb = "waits" if len(waiting) == 1 else "wait"
+        behind = f", {ticket_ids(waiting)} {verb} behind it" if waiting else ""
+        return Step("/quiz-triage", stale_tracker(worklist.untriaged) + behind)
+    leads = [lead_of(worklist, ticket) for ticket in finishing_first(given)]
+    steps = [lead for lead in leads if lead.step]
+    if steps:
+        return min(steps, key=lambda lead: lead.rank).step
+    whole = worklist_step(worklist)
+    whys = ", ".join(lead.why for lead in leads)
+    return Step(whole.command, f"{whys}; on the whole Worklist, {whole.reason}")
+
+
+def print_next(step):
+    print(f"\nNext: {step.command}: {step.reason}")
+
+
+def command_table(project, args):
+    worklist = Worklist(project)
+    tickets, folders = worklist.tickets, worklist.folders
+    open_tickets = worklist.open_tickets
+
+    if args.ids:
+        wanted = []
+        for item in args.ids:
+            number = ticket_number(item)
+            if number not in {ticket.number for ticket in tickets}:
+                raise Stop(f"no Ticket {item} in the Tracker")
+            wanted.append(number)
+        shown = worklist.ordered(ticket for ticket in tickets if ticket.number in wanted)
+    else:
+        shown = open_tickets
+
+    rows = []
+    for ticket in shown:
+        cells = [ticket.text(name) for name in ("triage", "size", "priority")]
+        flags = ", ".join(worklist.flags(ticket))
+        rows.append([f"T-{ticket.number}", ticket.title, *cells, flags, ticket_next(ticket)])
+    header = ["ID", "Title", "Label", "Size", "Priority", "Flags", "Next"]
+    if args.ids:
+        print_rows(header, rows)
+        print_next(given_step(worklist, shown))
+        return 0
+
+    print("## Tickets\n")
+    if rows:
+        print_rows(header, rows)
+    else:
+        print("None.")
+
+    print("\n## Work folders\n")
+    if folders:
+        print_rows(
+            ["Work folder", "Open", "Claimed", "Done", "Closes", "Next"],
+            [
+                [
+                    folder.slug,
+                    *(folder.count(status) for status in STATUSES),
+                    ticket_ids(folder.closes),
+                    folder_next(folder),
+                ]
+                for folder in folders
+            ],
+        )
+    else:
+        print("None.")
+
+    print_list("Unfinished work", unfinished_signals(project, folders))
+
+    warnings = []
+    untriaged = worklist.untriaged
+    if untriaged:
+        warnings.append(f"{untriaged_tickets(untriaged)}: run /quiz-triage")
+    at_now = sum(1 for ticket in open_tickets if ticket.text("priority") == "now")
+    cap = project.numbers["soft_cap"]
+    if at_now > cap:
+        warnings.append(f"{at_now} Tickets are at priority `now`: the soft cap is {cap}")
+    print_list("Warnings", warnings)
+
+    print_list(
+        "Numbers",
+        [
+            f"soft cap: {cap}",
+            f"stale delay: {project.numbers['stale_days']} days",
+            f"diff threshold: {project.numbers['diff_threshold']} files",
+            f"squash on close: {'yes' if project.squash_on_close else 'no'}",
+        ],
+    )
+    print_next(worklist_step(worklist))
+    return 0
+
+
+# close
+
+
+def drop_from_list(path, name, gone):
+    """Takes Ticket numbers out of a list field of a file's frontmatter.
+
+    Returns the IDs it removed, as they were written.
+    """
+
+    def is_gone(item):
+        return ticket_number(item) in gone
+
+    try:
+        with open(path, encoding="utf-8", newline="") as file:
+            lines = file.read().splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return []
+    if not lines or lines[0].strip() not in ("---", "﻿---"):
+        return []
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    start = next((i for i in range(1, end or 0) if re.match(rf"{name}:(\s|$)", lines[i])), None)
+    if start is None:
+        return []
+    raw = lines[start].rstrip("\r\n")
+    eol = lines[start][len(raw) :]
+    stop = start + 1
+    while stop < end and re.match(r"\s*-\s", lines[stop]):
+        stop += 1
+    try:
+        items = as_list(parse_fields(lines[start:stop])[name])
+    except Unreadable:
+        return []
+    removed = [item for item in items or [] if is_gone(item)]
+    if not removed:
+        return []
+    kept = [item for item in items if not is_gone(item)]
+    in_block = stop > start + 1
+    if in_block and kept:
+        lines[start + 1 : stop] = [
+            line
+            for line in lines[start + 1 : stop]
+            if not is_gone(unquote(re.sub(r"^\s*-\s+", "", strip_comment(line).strip())))
+        ]
+    else:
+        comment = "" if in_block else raw[len(strip_comment(raw)) :]
+        inline = f"{name}: [{', '.join(kept)}]" + (f"  {comment}" if comment else "")
+        lines[start:stop] = [inline + eol]
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        file.write("".join(lines))
+    return removed
+
+
+def refuse_uncommitted(project, paths):
+    """Refuses when a file about to leave is not in the last commit as it is on disk.
+
+    Git history is the archive of what the Close-out deletes, so it has to hold it first.
+    """
+    names = [project.relative(path) for path in paths]
+    if not names:
+        return
+    repo = project.worklist_repo  # `command_close` has refused when there is none
+    in_repo = [repo.name(name) for name in names]
+    committed = repo.files("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *in_repo) or []
+    changed = repo.files("diff", "-z", "--name-only", "HEAD", "--", *in_repo) or []
+    lost = [name for name in names if name not in committed or name in changed]
+    if lost:
+        raise Refused("not committed, so deleting would lose it: commit first: " + ", ".join(lost))
+
+
+def delete(project, path):
+    path.unlink()
+    print(f"deleted {project.relative(path)}")
+
+
+def delete_tickets(project, doomed, tickets, folders):
+    """Deletes Tickets, and takes their IDs out of the lists that named them as open Tickets."""
+    for ticket in doomed:
+        delete(project, ticket.path)
+    gone = {ticket.number for ticket in doomed}
+    if not gone:
+        return
+    remaining = [ticket.path for ticket in tickets if ticket not in doomed]
+    lists = [(path, "blocked_by") for path in remaining]
+    lists += [(folder.spec, "closes") for folder in folders if folder.spec.is_file()]
+    for path, name in lists:
+        removed = drop_from_list(path, name, gone)
+        if removed:
+            print(f"removed {', '.join(removed)} from `{name}` in {project.relative(path)}")
+
+
+def find_ticket(project, tickets, number):
+    """The one Ticket carrying that number."""
+    found = [ticket for ticket in tickets if ticket.number == number]
+    if not found:
+        raise Stop(f"no Ticket T-{number} in the Tracker")
+    if len(found) > 1:
+        paths = ", ".join(project.relative(ticket.path) for ticket in found)
+        raise Stop(f"T-{number} is several files, give one of them a new ID first: {paths}")
+    return found[0]
+
+
+def close_ticket(project, number):
+    tickets = load_tickets(project)
+    folders = load_work(project)
+    doomed = [find_ticket(project, tickets, number)]
+    holders = [folder.slug for folder in folders if number in folder.closes]
+    if holders:
+        raise Refused(
+            f"T-{number} is closed by the Work folder {', '.join(holders)}: "
+            "run the Close-out on the Work folder"
+        )
+    if not all(ticket.is_open for ticket in doomed):
+        raise Refused(f"T-{number} is rejected: a rejected Ticket stays in the Tracker")
+    refuse_uncommitted(project, [ticket.path for ticket in doomed])
+    delete_tickets(project, doomed, tickets, folders)
+    return 0
+
+
+def abandoned_spec(spec, reason):
+    """The spec's text with `status: abandoned` and the reason added to its frontmatter."""
+    lines = read_text(spec).splitlines(keepends=True)
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    if not lines[end - 1].endswith("\n"):
+        lines[end - 1] += "\n"
+    quoted = json.dumps(reason, ensure_ascii=False)
+    lines[end:end] = ["status: abandoned\n", f"reason: {quoted}\n"]
+    return "".join(lines)
+
+
+def close_work(project, slug, reason):
+    slug = slug.rstrip("/")
+    path = project.at(WORK) / slug
+    if not slug or "/" in slug or slug.startswith(".") or not path.is_dir():
+        raise Stop(f"no Work folder {WORK}/{slug}")
+    folder = WorkFolder(path)
+    if folder.free_form and reason is not None:
+        raise Stop(f"{slug} has no spec to archive as abandoned: `tickets close {slug}` deletes it")
+    if folder.free_form:
+        return close_free_form(project, folder)
+    if folder.problem:
+        raise Stop(f"{project.relative(path)}: {folder.problem}")
+    date = folder.fields.get("date", "")
+    if not isinstance(date, str) or not is_date(date):
+        raise Stop(f"{project.relative(folder.spec)}: `date` must be a date like 2026-11-02")
+    archive = project.at(ARCHIVE) / f"{date}-{slug}.md"
+    if archive.exists():
+        raise Stop(f"{project.relative(archive)} already exists")
+    problems = list(check_ticket_ids("closes", folder.fields.get("closes", ""), None))
+    if problems:
+        raise Stop(f"{project.relative(folder.spec)}: {problems[0]}")
+
+    tickets, doomed, kept = [], [], []
+    if reason is None:
+        if not folder.tasks:
+            raise Refused(
+                f"{slug} has no Task, so no work to close: "
+                f'to drop it, use `tickets close {slug} --abandon "<reason>"`'
+            )
+        if folder.unfinished:
+            names = ", ".join(
+                f"{slug}/{task.number} ({task.status or 'unreadable'})"
+                for task in folder.unfinished
+            )
+            raise Refused(f"not every Task is done: {names}")
+        owed = [
+            f"{project.relative(task.path)}: acceptance criterion not ticked: {criterion}"
+            for task, criterion in folder.unticked
+        ]
+        if owed:
+            raise Refused("\n".join(owed))
+        tickets = load_tickets(project)
+        for number in folder.closes:
+            found = [ticket for ticket in tickets if ticket.number == number]
+            if not found:
+                kept.append(f"T-{number} is not in the Tracker: nothing to delete")
+            for ticket in found:
+                if ticket.is_open:
+                    doomed.append(ticket)
+                else:
+                    kept.append(
+                        f"kept T-{number}, which is rejected: {project.relative(ticket.path)}"
+                    )
+
+    plan = [path / "plan.md"] if (path / "plan.md").is_file() else []
+    leaving = [ticket.path for ticket in doomed] + [task.path for task in folder.tasks] + plan
+    refuse_uncommitted(project, [*leaving, folder.spec])
+    # Everything that can refuse or fail cheaply is above: from here on files change.
+    try:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise Stop(f"cannot create {ARCHIVE}: {error.strerror}")
+    archived = read_text(folder.spec) if reason is None else abandoned_spec(folder.spec, reason)
+
+    for line in kept:
+        print(line)
+    others = [other for other in load_work(project) if other.slug != slug]
+    delete_tickets(project, doomed, tickets, others)
+    for file in [task.path for task in folder.tasks] + plan:
+        delete(project, file)
+    if reason is None:
+        folder.spec.rename(archive)
+    else:
+        archive.write_text(archived, encoding="utf-8")
+        folder.spec.unlink()
+    print(f"archived {project.relative(folder.spec)} as {project.relative(archive)}")
+    # Whatever else the Work folder holds (notes, assets) is not this command's to delete.
+    left = sorted(path.iterdir())
+    for entry in left:
+        print(f"left {project.relative(entry)}: move or delete it, then the folder")
+    if not left:
+        path.rmdir()
+    return 0
+
+
+def close_free_form(project, folder):
+    """Deletes a Work folder with no spec and no Task, every file of it: nothing to archive."""
+    entries = list(folder.path.rglob("*"))
+    folders = [entry for entry in entries if entry.is_dir() and not entry.is_symlink()]
+    files = sorted(entry for entry in entries if entry not in folders)
+    refuse_uncommitted(project, files)
+    for file in files:
+        delete(project, file)
+    for entry in sorted(folders, reverse=True):
+        entry.rmdir()
+    folder.path.rmdir()
+    return 0
+
+
+def command_close(project, args):
+    reason = None
+    if args.abandon is not None:
+        reason = " ".join(args.abandon.split())
+        if not reason:
+            raise Stop("`--abandon` needs a reason")
+    if project.worklist_repo is None:
+        raise Refused(f"{NO_WORKLIST_REPO}, so history keeps what the Close-out deletes")
+    number = ticket_number(args.target)
+    if number is None:
+        return close_work(project, args.target, reason)
+    if reason is not None:
+        raise Stop("`--abandon` is for a Work folder: a Ticket that will not be done is `rejected`")
+    return close_ticket(project, number)
+
+
+# guard: whether /implement may build one Ticket by itself.
+
+
+def refusals(ticket, open_numbers, holders):
+    """Yields each reason one Ticket is not for /implement."""
+    name = f"T-{ticket.number}"
+    if ticket.unreadable:
+        yield f"{name} cannot be read ({ticket.unreadable}): run `tickets check`"
+        return
+    label = ticket.text("triage")
+    if label == "rejected":
+        yield f"{name} is `rejected`: it will not be done"
+    elif label != "ready-to-implement" and not ticket.build:
+        yield f"{name} is `{label}`, not `ready-to-implement`" if label else f"{name} has no label"
+    size = ticket.text("size")
+    if size != "S":
+        yield f"{name} is size {size}, not S" if size else f"{name} has no size"
+    blockers = ticket.open_blockers(open_numbers)
+    if blockers:
+        yield f"{name} is blocked by {ticket_ids(blockers)}, still open"
+    if ticket.build:
+        # Its Brief is kept, just above the `## Waiting on` that holds the approval line.
+        sections = outline(ticket.body)
+        section, lines = sections[-2] if len(sections) > 1 else (None, [])
+        where = "just above `## Waiting on`"
+    else:
+        section, lines = last_section(ticket.body)
+        where = "last"
+    if section != LAST_SECTION["ready-to-implement"] or not has_criterion(lines):
+        yield f"{name} has no acceptance criterion (a `- [ ]` line under `## Brief`, {where})"
+    if holders:
+        yield f"{name} is in progress in the Work folder {', '.join(holders)}, which builds it"
+
+
+def command_guard(project, args):
+    number = ticket_number(args.id)
+    tickets = load_tickets(project)
+    ticket = find_ticket(project, tickets, number) if number is not None else None
+    if ticket is None:
+        raise Stop(f"no Ticket {args.id} in the Tracker")
+    open_numbers = {other.number for other in tickets if other.is_open}
+    holders = [folder.slug for folder in load_work(project) if number in folder.closes]
+    reasons = list(refusals(ticket, open_numbers, holders))
+    for reason in reasons:
+        print(reason)
+    if not reasons:
+        print(f"T-{number}: {ticket.title}")
+        if ticket.build:
+            print(f"{BUILT_SAYS}: {ticket.build}")
+    return 1 if reasons else 0
+
+
+# diff: the size of the work since a commit, against the diff threshold.
+
+TEST_FOLDERS = {"test", "tests", "__tests__", "spec", "e2e"}
+TEST_NAME = re.compile(r"(test_.*|conftest\.py|.*_(test|spec)\.[^.]+|.*\.(test|spec)\.[^.]+)")
+DOC_NAME = re.compile(r"(readme|changelog)(\..+)?")
+
+
+def is_test(name):
+    """Whether a file is a test, by its folders or its name, whatever their case."""
+    *folders, file = name.lower().split("/")
+    return bool(TEST_FOLDERS.intersection(folders)) or bool(TEST_NAME.fullmatch(file))
+
+
+def is_test_or_doc(name):
+    """Whether a changed file is a test or a doc, which the diff threshold does not count."""
+    *folders, file = name.lower().split("/")
+    return "docs" in folders or bool(DOC_NAME.fullmatch(file)) or is_test(name)
+
+
+def project_root(place, command, base):
+    """The root of the project's repo, once `base` is known to be one of its commits."""
+    root = place.root
+    if root is None:
+        raise Stop(f"run `tickets {command}` from the project's repo, not from the Worklist repo")
+    commit = f"{base}^{{commit}}"
+    if git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", commit) is None:
+        raise Stop(f"`{base}` is not a commit of this repo")
+    return root
+
+
+def untracked(root):
+    """The files of the repo git does not track and does not ignore, or None when git fails."""
+    return git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "--", ":/")
+
+
+def command_diff(place, args):
+    root = project_root(place, "diff", args.base)
+    changed = git(root, "diff", "--name-only", args.base, "--")
+    new = untracked(root)
+    if changed is None or new is None:
+        raise Stop(f"git could not list the files changed since `{args.base}`")
+    counted = sorted(name for name in {*changed, *new} if not is_test_or_doc(name))
+    # Work with no Ticket behind it may be in a repo that has no Tracker: the default holds there.
+    threshold = DEFAULT_NUMBERS["diff_threshold"]
+    if (place.docs / PROJECT_PART_IN_DOCS).is_file():
+        project = Project(place)
+        unread = [problem for problem in project.problems if "`diff_threshold`" in problem]
+        if unread:
+            raise Stop(f"{PROJECT_PART}: {unread[0]}")
+        threshold = project.numbers["diff_threshold"]
+    past = len(counted) > threshold
+    noun = "file" if len(counted) == 1 else "files"
+    verdict = "past" if past else "within"
+    count = f"{len(counted)} {noun} changed since {args.base}"
+    print(f"{count}, {verdict} the diff threshold of {threshold}")
+    for name in counted:
+        print(f"- {name}")
+    return 1 if past else 0
+
+
+# audit: what the work since a commit did to the tests and the acceptance criteria.
+
+
+def changes_since(root, base, *paths, tip=None):
+    """(status letter, old path, new path) for each file changed since `base`: in the work tree,
+    or by the commit `tip`."""
+    span = [base, tip] if tip else [base]
+    output = run_git(root, "diff", "--name-status", "-M", "-z", *span, "--", *paths)
+    if output is None:
+        raise Stop(f"git could not list the files changed since `{base}`")
+    fields = iter(output.split("\0"))
+    changes = []
+    for status in fields:
+        if not status:
+            continue
+        old = next(fields)
+        new = next(fields) if status[0] in "RC" else old
+        changes.append((status[0], old, new))
+    return changes
+
+
+def deleted_tests(changes):
+    """The test files deleted, or moved to a name that is no test's."""
+    return sorted(
+        f"{old}: test file deleted"
+        for status, old, new in changes
+        if is_test(old) and (status == "D" or (status == "R" and not is_test(new)))
+    )
+
+
+# What skips or focuses a test, in the usual test frameworks.
+MARKER = re.compile(
+    r"\.(skip|skipIf|skipUnless|skipif|skipTest|only|fixme|xfail|todo|failing)\b"  # it.skip
+    r"|(?<![\w.$@])(xit|xdescribe|xtest|xcontext|xspecify|fit|fdescribe|ftest|fcontext"
+    r"|skip|pending)\s*[(\"']"  # Jasmine, Jest, RSpec, Minitest
+    r"|\.Skip(f|Now)?\(|\bSkipTest\b|\bSkip\s*=\s*\""  # Go, unittest, xUnit
+    r"|@(skip|expectedFailure|Disabled|Ignore)\b|#\[ignore\]|\[Ignore\b"
+    r"|\bfocus: true\b|@tag :skip\b"
+)
+
+
+def added_lines(root, base, old, new, tip=None):
+    """(line number, text) of each line `new` has, in the work tree or at `tip`, that `base`'s
+    `old` had not."""
+    span = [base, tip] if tip else [base]
+    options = ["-U0", "-M", "--no-color", "--no-ext-diff"]
+    output = run_git(root, "diff", *options, *span, "--", old, new)
+    if output is None:
+        raise Stop(f"git could not list the lines changed since `{base}`")
+    lines = []
+    number = 0
+    for line in output.splitlines():
+        hunk = re.match(r"@@ -\S+ \+(\d+)", line)
+        if hunk:
+            number = int(hunk.group(1))
+        elif line.startswith("+") and not line.startswith("+++ "):
+            lines.append((number, line[1:]))
+            number += 1
+    return lines
+
+
+def untracked_lines(root, name):
+    """(line number, text) of each line of a file git does not track, none when it is no text."""
+    try:
+        text = (root / name).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return list(enumerate(text.splitlines(), start=1))
+
+
+def added_markers(root, base, changes, tip=None):
+    """Each line added to a test file that holds a skip or focus marker: by the commit `tip`, or
+    in the work tree, its untracked files included."""
+    found = []
+    for status, old, new in changes:
+        if status != "D" and is_test(new):
+            lines = added_lines(root, base, old, new, tip)
+            found += [(new, number, text) for number, text in lines]
+    new_files = [] if tip else untracked(root)
+    if new_files is None:
+        raise Stop(f"git could not list the files changed since `{base}`")
+    for name in new_files:
+        if is_test(name):
+            found += [(name, number, text) for number, text in untracked_lines(root, name)]
+    return [
+        f"{name}:{number}: skip or focus marker added: {text.strip()}"
+        for name, number, text in sorted(found)
+        if MARKER.search(text)
+    ]
+
+
+def criteria_texts(text):
+    """The text of each acceptance criterion of a file, whether its box is ticked or not."""
+    return Counter(criterion for _, criterion in criteria(text.splitlines()))
+
+
+def worklist_base(root, base, repo):
+    """The Worklist repo's commit standing for `base`: `base` itself when it is the project's
+    repo, else its last commit at `base`'s date, else its empty tree."""
+    if repo.root == root.resolve():
+        return base
+    date = git(root, "log", "-1", "--format=%cI", base)
+    lines = git(repo.root, "rev-list", "-1", f"--before={date[0]}", "HEAD") if date else None
+    return lines[0] if lines else git(repo.root, "hash-object", "-t", "tree", os.devnull)[0]
+
+
+def first_version(repo, since, status, old, new, tip=None):
+    """The file as the criteria were first given: at `since`, or as the commit that wrote it
+    after `since`, up to `tip`, left it. None for a file written since and never committed."""
+    if status not in "AC":
+        return run_git(repo.root, "show", f"{since}:{old}") or ""
+    last = tip or "HEAD"
+    written = git(repo.root, "log", "-1", "--diff-filter=A", "--format=%H", last, "--", new)
+    return run_git(repo.root, "show", f"{written[0]}:{new}") if written else None
+
+
+def last_version(repo, new, tip=None):
+    """The criteria of the file as it is: in the work tree, or at `tip`."""
+    try:
+        text = run_git(repo.root, "show", f"{tip}:{new}") if tip else read_text(repo.root / new)
+    except (OSError, Unreadable):
+        text = None
+    return criteria_texts(text) if text else Counter()
+
+
+def changed_criteria(place, root, base, tip=None):
+    """Each acceptance criterion removed or added in a Task or a Ticket since it was first
+    given, up to the commit `tip` when given. A criterion reworded is both; one ticked is
+    neither."""
+    repo = WorklistRepo.of(place.docs)
+    if repo is None:
+        return []
+    since = worklist_base(root, base, repo)
+    worklist_tip = tip and worklist_base(root, tip, repo)
+    folders = [repo.name(TRACKER), repo.name(WORK)]
+    found = []
+    for status, old, new in changes_since(repo.root, since, *folders, tip=worklist_tip):
+        if not new.endswith(".md"):
+            continue
+        given = first_version(repo, since, status, old, new, worklist_tip)
+        if given is None:
+            continue
+        before = criteria_texts(given)
+        after = Counter() if status == "D" else last_version(repo, new, worklist_tip)
+        found += [(repo.shown(old), "removed", text) for text in (before - after).elements()]
+        found += [(repo.shown(new), "added", text) for text in (after - before).elements()]
+    return [f"{path}: criterion {what}: {text}" for path, what, text in found]
+
+
+def command_audit(place, args):
+    """The audit since a commit, or of a range `<base>..<tip>`: up to its last commit."""
+    base, _, tip = args.base.partition("..")
+    root = project_root(place, "audit", base)
+    if tip:
+        project_root(place, "audit", tip)  # stops when the range's end is no commit
+    changes = changes_since(root, base, tip=tip)
+    lines = deleted_tests(changes) + added_markers(root, base, changes, tip)
+    for line in lines + changed_criteria(place, root, base, tip):
+        print(line)
+    return 0
+
+
+# search: the Worklist files holding a keyword, for /scan-tickets.
+
+
+def plural(count, noun):
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def worklist_files(project):
+    """Every Ticket, rejected ones included, then each Work folder's spec and Tasks, as
+    (paths, what they are: `<t> Tickets (<r> rejected), <s> specs, <k> Tasks`)."""
+    tickets = sorted(load_tickets(project), key=lambda ticket: (ticket.path.parent, ticket.number))
+    paths = [ticket.path for ticket in tickets]
+    specs = tasks = 0
+    for folder in load_work(project):
+        if folder.spec.is_file():
+            paths.append(folder.spec)
+            specs += 1
+        paths += [task.path for task in folder.tasks]
+        tasks += len(folder.tasks)
+    rejected = sum(1 for ticket in tickets if not ticket.is_open)
+    kinds = f"{plural(len(tickets), 'Ticket')} ({rejected} rejected), "
+    return paths, kinds + f"{plural(specs, 'spec')}, {plural(tasks, 'Task')}"
+
+
+def command_search(project, args):
+    keywords = []
+    for keyword in args.keywords:
+        if keyword.casefold() not in (kept.casefold() for kept in keywords):
+            keywords.append(keyword)
+    if not all(keyword.strip() for keyword in keywords):
+        raise Stop("a blank keyword matches every file: give words")
+    paths, kinds = worklist_files(project)
+    listed = ", ".join(f"`{keyword}`" for keyword in keywords)
+
+    matches, unread = [], []
+    for path in paths:
+        try:
+            text = read_text(path)
+        except Unreadable as error:
+            unread.append(f"{project.relative(path)}: {error}, not searched")
+            continue
+        held = [keyword for keyword in keywords if keyword.casefold() in text.casefold()]
+        if held:
+            matches.append((path, held, text))
+    if matches:
+        print(f"{len(matches)} of {plural(len(paths), 'file')} match {listed}: {kinds} searched")
+    else:
+        print(f"no file matches {listed}: {plural(len(paths), 'file')} searched, {kinds}")
+    found = {keyword for _, held, _ in matches for keyword in held}
+    unfound = [f"`{keyword}`" for keyword in keywords if keyword not in found]
+    if matches and unfound:
+        print(f"no file holds {', '.join(unfound)}")
+    for line in unread:
+        print(line)
+    for path, held, text in matches:
+        print(f"\n==> {project.relative(path)}: {', '.join(held)}")
+        print(text, end="" if text.endswith("\n") else "\n")
+    return 0
+
+
+# help: the script's reference, which the Tracker standard points to.
+
+HELP_ABOUT = """\
+The format it reads and writes is the Tracker standard, STANDARD.md beside this
+script: the words, the layout and the formats are there, what the script does is
+here. Python, standard library only. Run it from anywhere inside the project's
+repo. It also runs from inside docs/ when that is another repo, which is what a
+pre-commit hook there does. The paths it prints are always written from the
+project's root (docs/tickets/...). It reads history for the date of the last
+commit touching a file, and `audit` for what changed since a commit; it never
+reads a commit message.
+"""
+
+HELP_TABLE = """\
+the table:
+  `tickets table` prints the state of the Worklist in five parts, then the
+  `Next:` line.
+
+  Tickets: one row per open Ticket, `now` first: ID, title, label, size,
+    priority, flags and next skill. The flags are `blocked by <IDs>` (open
+    Tickets in its `blocked_by`), `in progress in <slug>` (a spec names it in
+    `closes`) and `stale` (no commit of the Worklist repo has touched its file
+    for the stale delay).
+  Work folders: one row each: its open, claimed and done Task counts, the
+    Tickets it closes and its next skill.
+  Unfinished work: claimed Tasks; the files under docs/tickets/, docs/work/ and
+    docs/brainstorms/ that differ from the Worklist repo's last commit
+    (`uncommitted: <path>`);
+    each local branch of the project's repo besides the default one (origin's,
+    else main, else master), as `branch merged into <default>: <branch>` or
+    `branch not merged into <default>: <branch>`; its worktrees besides the
+    main one, `(on <branch>, merged into <default>)` after the path of one on
+    a merged branch; an AFK-REPORT.md left at the root of this worktree or of
+    the main one. A branch is merged when it brings nothing the default branch
+    lacks: merged, rebased or cherry-picked (`git cherry` prints no `+` line),
+    or squash-merged (merging it would change no file), the test `cleanup`
+    makes. It says so when docs/ is under no git repo. Run from inside a docs/
+    that the project only links to, it cannot tell the project's repo, and
+    says that branches and worktrees are not checked.
+  Warnings: how many Tickets are `needs-triage`; more Tickets at `now` than the
+    soft cap.
+  Numbers: the soft cap, stale delay, diff threshold and squash_on_close
+    (`squash on close: yes` or `no`) in force for this project.
+
+the ladder:
+  The next skill of a row follows its state, whatever the flags:
+
+    needs-triage                      /quiz-triage
+    needs-investigation               /triage <id>
+    needs-human                       the user
+    needs-human, built                /implement <id>
+    needs-grilling                    /grill <id>
+    needs-grilling, to brainstorm     /brainstorm <id>
+    ready-to-implement, S             /implement <id>
+    ready-to-implement, M             /to-spec
+    Work folder, a spec and no Tasks  /to-spec <slug>
+    Work folder, a Task not yet done  /implement-spec
+    Work folder, every Task done      the user's approval, then the Close-out
+    Work folder, no spec and no Task  -
+
+  A built Ticket (the Tracker standard's "Label") is `needs-human`, size S, its
+  last section `## Waiting on` holding the approval line
+
+    Approval of the build: <first>..<last> on <branch>
+
+  <first> being the build's own first commit, so its base is <first>^.
+  /implement <id> reports on that build again and closes the Ticket at the
+  user's approval. Any other `needs-human` Ticket waits on the user.
+
+  A `needs-grilling` Ticket marks each point of its `## Open decisions`, at the
+  end of the point's line:
+
+    - <point>: *worth more brainstorming*
+    - <point>: *fine for grilling*
+
+  the first when its answer could still reshape the approach, the second for a
+  precise decision inside it. The Ticket is to brainstorm while a line of its
+  `## Open decisions` ends on `: *worth more brainstorming*` (any case, the
+  emphasis and a final period optional); the other mark, or none, leaves it
+  to /grill.
+
+  A Work folder with no spec and no Task holds free-form notes: no skill takes
+  it up, and it is never the `Next:` line. Any other state is off the ladder:
+  its row shows `tickets check`, which says what is wrong with it.
+
+the ranking:
+  The output ends on the `Next:` line, the one skill to run next, as the user
+  would type it, with one line of reason:
+
+    Next: /<skill> [argument]: <reason>
+
+  It is the first of these that applies:
+
+  1. A stale Tracker (a Ticket is `needs-triage`): /quiz-triage, with the
+     count.
+  2. A Work folder on the ladder, finishing before starting: one with every
+     Task done (/implement-spec <slug>, which runs the review and the End gates
+     and takes the user's approval), then one with a claimed Task, then one
+     with open Tasks (/implement-spec <slug> for both), then one with no Tasks yet
+     (/to-spec <slug>, which cuts the Tasks of the spec already written).
+     Within one of these, the first row of Work folders.
+  3. A local branch merged into the default branch, a worktree on a merged
+     branch included: /cleanup <branch>, the reason naming its worktree when
+     it has one; the first in git's order of branch names. A merged branch
+     whose Work folder is still there (docs/work/<branch>/, off the ladder
+     since rule 2 did not take it) is passed over: /cleanup refuses it until
+     its Close-out. So is a merged branch a built Ticket's approval line
+     names: /cleanup refuses it while /implement <id> has that build to report
+     on.
+  4. A Ticket with no flag whose next step is a skill: a built Ticket first,
+     finishing before starting, then the first row of Tickets, so by priority
+     (now, next, later, none), then by ID. The skill is its Next cell with the
+     Ticket's ID: /triage <id>, /implement <id>, /to-spec <id>. A built Ticket
+     gets /implement <id>, with the reason `built, awaits your approval` and
+     its build. A `needs-grilling` Ticket gets /brainstorm <id> when it is to
+     brainstorm, otherwise /grill <id>.
+  5. A Ticket off the ladder, whatever its flags, the first row of Tickets:
+     /triage <id>, which rewrites it until `tickets check` passes.
+  6. Anything else still open (Tickets that wait on the user, flagged ones, a
+     Work folder off the ladder): /quiz-triage, whose pass goes back over every
+     open Ticket.
+  7. An empty Worklist: /brainstorm.
+"""
+
+HELP_GIVEN = """\
+given Tickets:
+  `tickets table T-3 T-8` prints only the rows of those Tickets, rejected ones
+  included, then the `Next:` line for those Tickets, computed against the whole
+  Worklist:
+  - a stale Tracker still comes first: /quiz-triage, the reason naming the
+    Tickets given that wait behind it;
+  - otherwise where the first of them leads: those on the ladder in the order
+    of rule 4, then those off it (rule 5). A blocked Ticket stands in through
+    its first open blocker (and that one through its own), a Ticket in progress
+    through the Work folder that closes it (the first by rule 2 when several
+    do), a Ticket both blocked and in progress through its blocker. A Ticket
+    leads nowhere when it is rejected, `stale`, waits on the user, or stands in
+    through something that leads nowhere;
+  - when none of them leads to a skill: the line of the whole Worklist, its
+    reason opening with why each Ticket given leads nowhere.
+"""
+
+HELP_EXITS = """\
+exit codes:
+  0  the command ran and found nothing wrong
+  1  the command refused, or found something wrong
+  2  the command could not run
+  What each command's 1 and 2 mean: tickets <command> --help
+"""
+
+HELP_NEW = """\
+Files a Ticket under the Area, with the next ID and `needs-triage`, and prints
+its path. The ID is the number in docs/tickets/.next-id, and the counter goes up
+by one. An `idea` starts at priority `later`. Fill in the body afterwards; the
+Ticket stays uncommitted until a skill or the user commits it.
+
+exit codes:
+  0  the Ticket is filed: its path is printed
+  2  it could not run: no git repo, no project part, a project part that does
+     not conform, an Area the project part does not list, a title with no
+     letter or digit, or a counter it cannot read
+"""
+
+HELP_CHECK = """\
+Validates the Worklist against the Tracker standard: the project part, every
+Ticket, every Work folder and Task. Prints one line per violation, `<path>:
+<what is wrong>`, and nothing when everything conforms. It changes no file.
+
+A built Ticket, `needs-human` with the approval line in its `## Waiting on`,
+
+  Approval of the build: <first>..<last> on <branch>
+
+keeps its `## Brief` above its `## Waiting on`, and conforms. In a
+`needs-human` Ticket's `## Waiting on`, a line opening on `Approval of the
+build:` in any other form is a violation.
+
+exit codes:
+  0  everything conforms: nothing is printed
+  1  one line per violation is printed
+  2  it could not run: no git repo, or no project part
+"""
+
+HELP_TABLE_COMMAND = f"""\
+Prints the state of the Worklist and the one skill to run next. It changes no
+file.
+
+{HELP_TABLE}
+{HELP_GIVEN}
+exit codes:
+  0  the table is printed
+  2  it could not run: no git repo, no project part, or a Ticket given that is
+     not in the Tracker
+"""
+
+HELP_CLOSE = """\
+The Close-out, on files only, as the Tracker standard's "Close-out" defines it.
+
+  tickets close <slug>: the Close-out of a Work folder. A rejected Ticket in
+    `closes` is kept. Any other file of the folder (notes, assets) is left in
+    place and named: move or delete it, then the folder.
+  tickets close T-<n>: the Close-out of a single Ticket.
+  tickets close <slug> --abandon "<reason>": abandons the work. Tasks need not
+    be done.
+  A Work folder with no spec and no Task is deleted, every file of it, and
+  nothing is archived. It cannot be abandoned: it has no spec to archive.
+
+When it deletes a Ticket, it also removes that ID from the `blocked_by` of the
+other Tickets and from the `closes` of the other specs, so `check` still passes.
+
+exit codes:
+  0  closed: one line per file it deleted, archived, edited or left, and per
+     Ticket of `closes` it kept
+  1  refused, changing nothing: a Task is not done or has an unticked
+     acceptance criterion (each is named), the spec has no Task, the Ticket
+     is named in a spec's `closes` (close that Work folder instead) or is
+     rejected, a file it would delete or archive is not committed as it stands
+     in the Worklist repo (its history is the only copy afterwards: commit
+     first), or docs/ is under no git repo
+  2  it could not run: no git repo, no project part, no such Ticket or Work
+     folder, an ID that several files carry, a Work folder with Tasks and no
+     spec or with a spec it cannot read, a spec that cannot be archived (no
+     date, an archive of that name already there, a `closes` it cannot read, a
+     docs/specs-archives/ it cannot create), or `--abandon` with no reason, on
+     a Ticket or on a folder with no spec
+"""
+
+HELP_GUARD = """\
+For /implement: whether it may build that Ticket by itself. It may not when the
+Ticket cannot be read, the label is not `ready-to-implement`, the size is not S,
+an open Ticket blocks it, `## Brief` has no acceptance criterion, or a Work
+folder already builds it (a spec names it in `closes`). It changes no file.
+
+A built Ticket passes too, so /implement can close it: `needs-human`, size S,
+its `## Waiting on` holding the approval line
+
+  Approval of the build: <first>..<last> on <branch>
+
+with its `## Brief` just above it. The other checks are the same.
+
+exit codes:
+  0  nothing stands in the way: it prints the Ticket's ID and title, and for a
+     built Ticket a second line, `built, awaits your approval: <first>..<last>
+     on <branch>`
+  1  it prints one line per reason it may not
+  2  it could not run: no git repo, no project part, no such Ticket, or an ID
+     that several files carry
+"""
+
+HELP_DIFF = """\
+For /implement: the size of the work since that commit of the project's repo.
+It prints how many files differ from it, committed or not, against the diff
+threshold, then their names. Tests and docs are not counted, whatever the case
+of their name: a file under a docs, test, tests, __tests__, spec or e2e folder,
+a README or CHANGELOG, a file named like a test (test_*, *_test.*, *_spec.*,
+*.test.*, *.spec.*, conftest.py). In a repo with no project part it still runs,
+with the default threshold.
+
+exit codes:
+  0  the count is within the diff threshold
+  1  the count is past the diff threshold
+  2  it could not run: no git repo, a base that is not a commit, git failing to
+     list the changed files, a diff_threshold that is not a number, or a run
+     from inside a docs/ with no project's repo around it
+"""
+
+HELP_AUDIT = """\
+For the report of a build: what the work since that commit of the project's repo
+did to the tests and to the acceptance criteria, committed or not. It prints one
+line per finding, and nothing when there is none. It changes no file.
+
+  <path>: test file deleted
+    A test file of the project's repo is gone, or was moved to a name that is
+    not a test's. Tests are told by the test-file rules of `tickets diff`.
+  <path>:<line>: skip or focus marker added: <the line>
+    A line added to a test file skips or focuses a test: .skip, .only, .todo,
+    .fixme, .xfail, .failing, .skipIf and the like (it.skip, describe.only,
+    unittest.skip, pytest.mark.skipif, self.skipTest), xit, xdescribe, xtest,
+    fit, fdescribe, a bare skip or pending call, SkipTest, Go's t.Skip, xUnit's
+    Skip = "...", @skip, @Disabled, @Ignore, #[ignore], focus: true. A marker
+    already there at the base is not listed.
+  <path>: criterion removed: <its text>
+  <path>: criterion added: <its text>
+    An acceptance criterion (a `- [ ]` or `- [x]` line) of a Markdown file
+    under docs/tickets/ or docs/work/, against the file as it was first given:
+    at the base, or, for a file written since, as the commit that wrote it left
+    it. A reworded criterion is both lines; ticking or unticking its box is
+    neither. A file written since the base and never committed is not read.
+    When the Worklist repo is another repo, its commit standing for the base is
+    its last one at the base's date. With no Worklist repo, nothing is listed.
+
+Given a range, `tickets audit <base>..<last>` (a built Ticket's
+`<first>^..<last>`), it audits the range's commits alone: the files as `<last>`
+left them, and nothing after it, in later commits or in the work tree. When the
+Worklist repo is another repo, its commit standing for `<last>` is its last one
+at `<last>`'s date.
+
+In a repo with no project part it still runs.
+
+exit codes:
+  0  the audit ran: its findings, if any, are printed
+  2  it could not run: no git repo, a base or a range's end that is not a
+     commit, git failing to list the changed files, or a run from inside a
+     docs/ with no project's repo around it
+"""
+
+HELP_SEARCH = """\
+For /scan-tickets: every file of the Worklist holding at least one of the
+keywords, printed in full. It searches every Ticket of the Tracker, rejected
+ones included, and the spec.md and Tasks of every Work folder; not plan.md, nor
+the archived specs. A keyword matches anywhere in a file, frontmatter included,
+whatever the case. Each argument is one keyword: quote one of several words
+(`tickets search "last camera" hydration`); one given twice, in any case,
+counts once. No ranking, no stemming. It changes no file.
+
+It opens on one line:
+
+  <m> of <n> files match `<keyword>`, ...: <t> Tickets (<r> rejected),
+    <s> specs, <k> Tasks searched
+
+then `no file holds `<keyword>`, ...` when some keywords match nothing,
+`<path>: not UTF-8 text, not searched` for a file it cannot read, then each
+matching file, Tickets first, under its path and the keywords it holds:
+
+  ==> docs/tickets/<area>/T-<n>-<slug>.md: <keyword>, ...
+  <the whole file>
+
+With no match it prints one line:
+
+  no file matches `<keyword>`, ...: <n> files searched, <t> Tickets
+    (<r> rejected), <s> specs, <k> Tasks
+
+exit codes:
+  0  the search ran: the matching files are printed, or the line saying there
+     is none
+  2  it could not run: no git repo, no project part, no keyword, or a blank one
+"""
+
+
+def add_command(commands, name, summary, text):
+    """A command whose help is `text`, its exit codes printed last, after its arguments."""
+    description, _, exits = text.partition("\nexit codes:\n")
+    return commands.add_parser(
+        name,
+        help=summary,
+        description=description,
+        epilog="exit codes:\n" + exits,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="tickets",
+        description=textwrap.fill(__doc__.splitlines()[0], 80) + "\n\n" + HELP_ABOUT,
+        epilog="Each command's behaviour and exit codes: tickets <command> --help\n\n"
+        + HELP_TABLE
+        + "\n"
+        + HELP_EXITS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    new = add_command(
+        commands, "new", "file a Ticket with the next ID and `needs-triage`", HELP_NEW
+    )
+    new.add_argument("--area", required=True)
+    new.add_argument("--category", required=True, choices=CATEGORIES)
+    new.add_argument("--origin", required=True, choices=ORIGINS)
+    new.add_argument("title")
+    new.set_defaults(run=command_new)
+
+    check = add_command(
+        commands,
+        "check",
+        "validate the Worklist: one line per violation, exit 1 if there is any",
+        HELP_CHECK,
+    )
+    check.set_defaults(run=command_check)
+
+    table = add_command(
+        commands,
+        "table",
+        "print the open Tickets, the Work folders, what is unfinished, warnings and the "
+        "one skill to run next",
+        HELP_TABLE_COMMAND,
+    )
+    table.add_argument(
+        "ids",
+        nargs="*",
+        metavar="T-<n>",
+        help="print only these Tickets' rows, and the skill to run next for them",
+    )
+    table.set_defaults(run=command_table)
+
+    close = add_command(
+        commands,
+        "close",
+        "the Close-out, on files only: of a Work folder, or of one Ticket",
+        HELP_CLOSE,
+    )
+    close.add_argument("target", metavar="<slug>|T-<n>")
+    close.add_argument(
+        "--abandon", metavar="<reason>", help="drop the Work folder's work and keep its Tickets"
+    )
+    close.set_defaults(run=command_close)
+
+    guard = add_command(
+        commands,
+        "guard",
+        "say whether /implement may build a Ticket, or close one it built: one line per reason "
+        "it may not",
+        HELP_GUARD,
+    )
+    guard.add_argument("id", metavar="T-<n>")
+    guard.set_defaults(run=command_guard)
+
+    diff = add_command(
+        commands,
+        "diff",
+        "count the files changed since a commit, tests and docs aside, against the threshold",
+        HELP_DIFF,
+    )
+    diff.add_argument("base", metavar="<commit>")
+    diff.set_defaults(run=command_diff, project=False)
+
+    audit = add_command(
+        commands,
+        "audit",
+        "list the test files deleted, the skip and focus markers added and the acceptance "
+        "criteria changed since a commit",
+        HELP_AUDIT,
+    )
+    audit.add_argument("base", metavar="<commit>|<base>..<last>")
+    audit.set_defaults(run=command_audit, project=False)
+
+    search = add_command(
+        commands,
+        "search",
+        "print in full every Ticket, spec and Task holding one of the keywords, whatever the case",
+        HELP_SEARCH,
+    )
+    search.add_argument("keywords", nargs="+", metavar="<keyword>")
+    search.set_defaults(run=command_search)
+
+    args = parser.parse_args()
+    try:
+        place = find_place()
+        return args.run(Project(place) if getattr(args, "project", True) else place, args)
+    except Refused as error:
+        for line in str(error).splitlines():
+            print(f"tickets: {line}", file=sys.stderr)
+        return 1
+    except Stop as error:
+        print(f"tickets: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

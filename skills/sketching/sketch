@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""sketch: put drawings on a local page, checked in headless Brave before the page changes.
+
+What it does is its help: the HELP_* texts below.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+import headless
+
+HERE = Path(__file__).resolve().parent
+BASE = HERE.parent / "explain-me"
+
+MERMAID = "11.17.2"
+MERMAID_URL = f"https://cdn.jsdelivr.net/npm/mermaid@{MERMAID}/dist/mermaid.min.js"
+MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8"
+
+# xdg-open ends at once, unless the browser was not running: then it stays until the browser closes.
+OPENING_SECONDS = 3
+
+# What the page runs, in this order.
+SCRIPTS = ["outline.js", "kinds.js", "map.js", "rules.js", "screens.js", "handmade.js", "enlarge.js", "page.js"]
+
+# A line that starts a drawing, with its caption or none.
+SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
+
+PAGE = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src file: data: 'unsafe-inline' 'unsafe-eval'">
+<title>Sketch</title>
+<style id="base">
+{base_css}
+</style>
+<style>
+{css}
+</style>
+<script>
+{base_js}
+</script>
+<script src="{mermaid}"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><filter id="rough" filterUnits="userSpaceOnUse" x="-5000" y="-5000" width="10000" height="10000">
+  <feTurbulence baseFrequency=".02" numOctaves="2" seed="1"/>
+  <feDisplacementMap in="SourceGraphic" scale="4"/>
+</filter></svg>
+<main></main>
+<script>
+{js}
+</script>
+</body>
+</html>
+"""
+
+
+class Refused(Exception):
+    """The page cannot be changed as asked; the message says why."""
+
+
+def mermaid():
+    """The path of this machine's copy of Mermaid, downloaded when it is missing or damaged."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sketch"
+    copy = cache / f"mermaid-{MERMAID}.min.js"
+    if copy.exists() and is_mermaid(copy.read_bytes()):
+        return copy
+    try:
+        with urllib.request.urlopen(MERMAID_URL, timeout=30) as answer:
+            script = answer.read()
+    except OSError as error:
+        raise Refused(f"Mermaid could not be downloaded from {MERMAID_URL}: {error}") from None
+    if not is_mermaid(script):
+        raise Refused(f"{MERMAID_URL} is not the Mermaid expected: its hash differs")
+    cache.mkdir(parents=True, exist_ok=True)
+    write(copy, script)
+    return copy
+
+
+def is_mermaid(script):
+    return hashlib.sha256(script).hexdigest() == MERMAID_SHA256
+
+
+def write(path, content):
+    """Writes the file at `path` in one go: whoever reads it finds the old content or the new."""
+    written = path.with_name(f".{path.name}-{os.getpid()}")
+    written.write_bytes(content)
+    written.replace(path)
+
+
+class Page:
+    """The page in a folder: a file the browser opens, and the script it reads its content from.
+
+    Its content is a list of places, from top to bottom: each a Sketch or a part of the Big
+    picture, with its drawings. A part is `changed` when it was drawn since the round started.
+    """
+
+    CONTENT = "content = "
+
+    def __init__(self, folder):
+        folder = folder.resolve()
+        self.file = folder / "sketch.html"
+        self.script = folder / "sketch.js"
+
+    @contextlib.contextmanager
+    def edit(self):
+        """The places on the page, to change: what is in the list at the end goes on the page."""
+        with self.alone():
+            places = []
+            if self.script.exists():
+                places = json.loads(self.script.read_text().removeprefix(self.CONTENT))
+            yield places
+            if not places and not self.file.exists():
+                return
+            places.sort(key=lambda place: place["kind"] != "sketch")
+            write(self.script, (self.CONTENT + json.dumps(places)).encode())
+            if not self.file.exists():
+                write(self.file, self.html().encode())
+
+    @contextlib.contextmanager
+    def alone(self):
+        """Keeps other commands off the page: a griller and its drawer draw at the same time."""
+        try:
+            folder = os.open(self.file.parent, os.O_RDONLY)
+        except FileNotFoundError:
+            raise Refused(f"no folder {self.file.parent}") from None
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(folder)
+
+    def delete(self):
+        with self.alone():
+            if not self.file.exists():
+                raise Refused(f"no page in {self.file.parent}")
+            self.file.unlink()
+            self.script.unlink()
+
+    def html(self):
+        return PAGE.format(
+            base_css=(BASE / "base.css").read_text(),
+            css=(HERE / "page.css").read_text(),
+            base_js=(BASE / "base.js").read_text(),
+            mermaid=mermaid().as_uri(),
+            js="".join((HERE / script).read_text() for script in SCRIPTS),
+        )
+
+
+def parse(text):
+    """The drawings in `text`, each as its caption (or None) and its text."""
+    first, *rest = SEPARATOR.split(text)
+    drawings = [*zip(rest[::2], rest[1::2])]
+    if first.strip():
+        drawings.insert(0, (None, first))
+    return [{"caption": caption, "text": text.strip("\n")} for caption, text in drawings]
+
+
+def put(place, places):
+    """Puts `place` among `places`, over the one with its name if there is one."""
+    for i, old in enumerate(places):
+        if (old["kind"], old["name"]) == (place["kind"], place["name"]):
+            places[i] = place
+            return
+    places.append(place)
+
+
+def check(place):
+    """Refuses a place whose drawings are broken, from how a page of its own renders."""
+    with tempfile.TemporaryDirectory(prefix="sketch-") as folder:
+        page = Page(Path(folder))
+        with page.edit() as places:
+            places.append(place)
+        try:
+            with headless.Page(page.file) as opened:
+                wrong = opened.evaluate("problems")
+        except headless.Hung:
+            wrong = ["the drawing never ends: a script in it loops for ever, or opens an alert"]
+        if wrong:
+            raise Refused("\n".join(wrong))
+
+
+def command_draw(args):
+    drawings = parse(sys.stdin.read())
+    if not drawings:
+        raise Refused("no drawing on standard input")
+    kind, name = ("sketch", args.sketch) if args.part is None else ("part", args.part)
+    place = {"kind": kind, "name": name, "drawings": drawings, "changed": kind == "part"}
+    page = Page(args.folder)
+    first = not page.file.exists()
+    check(place)
+    args.folder.mkdir(parents=True, exist_ok=True)
+    with page.edit() as places:
+        if not first and not page.file.exists():
+            raise Refused("the page was deleted while the drawing was checked")
+        # Another first drawing may have been quicker.
+        first = not page.file.exists()
+        put(place, places)
+    print(page.file)
+    if first and not open_in_browser(page.file):
+        print("sketch: the page could not be opened in the browser", file=sys.stderr)
+
+
+def open_in_browser(file):
+    """Opens `file` in the default browser, and says whether that worked."""
+    quiet = subprocess.DEVNULL
+    try:
+        opening = subprocess.Popen(
+            ["xdg-open", file], stdin=quiet, stdout=quiet, stderr=quiet, start_new_session=True
+        )
+        return opening.wait(OPENING_SECONDS) == 0
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return False
+
+
+def command_remove(args):
+    with Page(args.folder).edit() as places:
+        kind, names = ("sketch", args.numbers) if args.part is None else ("part", [args.part])
+        there = [place["name"] for place in places if place["kind"] == kind]
+        if unknown := [name for name in names if name not in there]:
+            called = "Sketch" if kind == "sketch" else "part"
+            raise Refused(f"no {called} {', '.join(unknown)} on the page")
+        gone = names or there
+        places[:] = [p for p in places if p["kind"] != kind or p["name"] not in gone]
+
+
+def command_round(args):
+    with Page(args.folder).edit() as places:
+        for place in places:
+            place["changed"] = False
+
+
+def command_delete(args):
+    Page(args.folder).delete()
+
+
+HELP_ABOUT = """\
+Puts the drawings of a grilling on a page on this machine: rough, in the user's light
+or dark theme. At the top, the Sketches, each with the number of its question or note.
+Below, the parts of the Big picture, each under its name. The page opens by itself at
+the first drawing, and follows the next ones.
+
+Each drawing is checked in headless Brave first. If one is broken, the command says
+what is wrong and exits 1, and the page stays as it was.
+"""
+
+HELP_DRAWINGS = """\
+drawings:
+  `sketch draw` reads them on standard input. The first word of a drawing is its
+  kind. A line `=== <caption>` starts a drawing; the caption may be left out, and
+  so may the line when there is only one drawing. Drawings given together are side
+  by side, for options or a before and after.
+
+  Mermaid's kinds are written as Mermaid text: those below, and its others, such as
+  sequenceDiagram. In a timeline, `:` separates what is on a line, so write 14h05
+  for a time. Its charts are xychart-beta (bars and lines) and pie. Bars can
+  be compared when the y-axis starts at 0, as below.
+
+  `?` in front of a drawing says it is undecided, and `+` that it is new in what exists.
+  In a table, a map or screens, they can be in front of any line too: a row, a point, a
+  screen, a part. In a Mermaid diagram, `?` can be in front of any label: `wait[? Remind]`.
+
+  A table has the titles of its columns, then its rows. The title of a column takes a
+  mark for the whole column, and a value can be undecided too: `Durand | ? 10 %`.
+
+  A map has points, zones and lines. A place on it is `<x> <y>`, x going east and y north
+  in any unit, or the name of a point. A zone is a rectangle between two corners, or has
+  all its corners.
+
+  In a terminal, what the user types starts with `>`, and the rest is the agent's.
+  `?` can be in front of any line there. A `+` is part of the text, as in a diff.
+
+  Screens are clicked through, from the first one. Each is a `screen <name>`, or a
+  `popup <name>`, which opens over the screen the user is on. Its parts, those of the
+  example, are indented under it. `-> <name>` ends a button, an entry of a sidebar or a
+  row of a table that leads to another screen of the drawing. The value of a field can be
+  undecided too: `Delay: ? 3 days`.
+
+  A screen can have a script, in JavaScript, for the rule being decided: the user types in
+  the fields and sees what it gives. `field.Total`, or `field['Total due']`, is the field of
+  that name on the screen: a number if it reads as one (`1 240,50 €`, `3 days`), or its
+  words. The fields the script writes are its results: the user cannot type in them. A
+  number gets the unit and the decimals its field is drawn with, such as `0.00 €`.
+  `script fr` reads and writes the numbers in French, `script en` in English.
+
+  A drawing that fits no other kind is written by hand, which is slower: `html`, then HTML
+  with its own styles and scripts, which do not reach the other drawings. The colours of the
+  page are var(--c1) to var(--c6), var(--fg) and var(--muted). The drawing is as tall as
+  what is in it: no height in vh.
+
+  === A flow
+  flowchart LR
+    order[Order sent] --> paid{Paid?}
+    paid -- yes --> ship[Ship today]
+    paid -- no --> wait[Remind after 3 days]
+  === A timeline
+  timeline
+    2h : Report rebuilt
+    14h : Price changed
+    14h05 : Client sees the old price
+  === A state machine
+  stateDiagram-v2
+    [*] --> Draft
+    Draft --> Sent: the client signs
+    Sent --> [*]
+  === A mind map
+  mindmap
+    root((Report))
+      Prices
+      ? Delivery dates
+  === A chart
+  xychart-beta
+    x-axis [May, June]
+    y-axis Orders 0 --> 350
+    bar "This year" [120, 310]
+    line "Last year" [100, 200]
+  === Shares
+  pie
+    "Paid" : 82
+    "Late" : 18
+  === A table
+  table
+    Client | Today | ? Tomorrow
+    Durand | 10 % | 12 %
+    + Martin | none | 5 %
+  === A map
+  map
+    zone Lyon: 0 0, 40 30
+    point Depot: 10 5
+    ? point Durand: 30 20
+    line Morning round: Depot, Durand, 55 10
+  === A terminal
+  terminal
+    > Rebuild the report
+    It takes 3 minutes. I can do it tonight:
+      prices    2h
+      orders    3h
+    ? Shall I tell the client
+  === Screens
+  screen Orders
+    sidebar Acme
+      Orders -> Orders
+      ? Exports
+    text 2 orders this week
+    table
+      Client | Amount | + Discount
+      Durand | 1 240 € | 10 % -> Order 1042
+      Martin | 310 € | none
+    + button New order -> New order
+  popup New order
+    form
+      Client: Martin
+      Amount: 310 €
+    button Save -> Orders
+  screen Order 1042
+    ? text What the client ordered
+    button Back -> Orders
+  === A rule to try
+  screen Discount before tax
+    form
+      Price: 100 €
+      Discount: 10 €
+      Tax: 20 %
+      Total: 0.00 €
+    script en
+      const net = field.Price - field.Discount
+      field.Total = net * (1 + field.Tax / 100)
+  === By hand
+  html
+    <p>Chairs sold: <input type="range" max="50" value="10" oninput="show(this.value)"></p>
+    <p id="left" style="color: var(--c2)"></p>
+    <script>
+      function show(sold) { document.getElementById('left').textContent = 50 - sold + ' left' }
+      show(10)
+    </script>
+"""
+
+HELP_DRAW = """\
+Puts the drawings on standard input on the page of <folder>, as one Sketch or one part
+of the Big picture, and prints the path of the page. Drawn again under the same number
+or name, it takes the place of the one before. The folder is created if there is none.
+
+  sketch draw /tmp/session --sketch Q4 <<'EOF'
+  flowchart LR
+    A[Order sent] --> B[Paid]
+  EOF
+  sketch draw /tmp/session --part "An order" < order.txt
+
+Kinds of drawing, each with an example: sketch --help
+"""
+
+HELP_REMOVE = """\
+Takes the Sketches with these numbers off the page, or all of them when none is given.
+The Big picture stays. With --part, takes that part of the Big picture off instead.
+
+  sketch remove /tmp/session Q4 1a
+  sketch remove /tmp/session --part "An order"
+"""
+
+HELP_ROUND = """\
+Starts a new round: from now on, the parts of the Big picture that get drawn are marked
+as changed, and the marks of the last round leave. The Sketches stay.
+"""
+
+HELP_DELETE = """\
+Deletes the page and its drawings. A tab left open on it says the grilling is over.
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="sketch",
+        description=HELP_ABOUT,
+        epilog=HELP_DRAWINGS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, run, help, description):
+        added = commands.add_parser(
+            name,
+            help=help,
+            description=description,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        added.add_argument("folder", type=Path, help="where the page is")
+        added.set_defaults(run=run)
+        return added
+
+    draw = command("draw", command_draw, "put drawings on the page", HELP_DRAW)
+    place = draw.add_mutually_exclusive_group(required=True)
+    place.add_argument("--sketch", metavar="<number>", help="a Sketch, for this question or note")
+    place.add_argument("--part", metavar="<name>", help="this part of the Big picture")
+    remove = command("remove", command_remove, "take drawings off the page", HELP_REMOVE)
+    gone = remove.add_mutually_exclusive_group()
+    gone.add_argument("numbers", nargs="*", default=[], metavar="number", help="the number of a Sketch")
+    gone.add_argument("--part", metavar="<name>", help="this part of the Big picture")
+    command("round", command_round, "start a new round", HELP_ROUND)
+    command("delete", command_delete, "delete the page", HELP_DELETE)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (Refused, headless.Failed) as error:
+        sys.exit(f"sketch: {error}")
+
+
+if __name__ == "__main__":
+    main()

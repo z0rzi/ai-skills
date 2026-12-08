@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""The /afk hooks, while the project's AFK-REPORT.md says `**Status:** running`.
+
+UserPromptSubmit: a message from the user sets the status to `interrupted`.
+PreToolUse on AskUserQuestion: denied. Stop: blocked, except on a second try in a row
+or while background tasks are in flight.
+With no report, one not running, or any unexpected input, nothing happens.
+"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPORT = "AFK-REPORT.md"
+STATUS = re.compile(r"^(\*\*Status:\*\*[ \t]*)(.*?)[ \t]*$", re.MULTILINE)
+ASK_REASON = "the user is away (/afk): decide by the away rules and log the decision"
+STOP_REASON = f"{REPORT} still says running: finish the report"
+# Turns Claude Code starts on its own (a background task or a subagent reporting back)
+# also fire UserPromptSubmit: they are not the user coming back.
+NOT_FROM_USER = ("<task-notification>", "Another Claude session sent a message:")
+
+
+def running_report(cwd):
+    """The report at the root of `cwd`'s git repo and its text, when it says running."""
+    root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if root.returncode != 0:
+        return None
+    report = Path(root.stdout.strip()) / REPORT
+    if not report.is_file():
+        return None
+    text = report.read_text(encoding="utf-8")
+    status = STATUS.search(text)
+    return (report, text) if status and status.group(2) == "running" else None
+
+
+def act(payload, report, text):
+    """What the hook does on its event while the report says running."""
+    event = payload["hook_event_name"]
+    if event == "UserPromptSubmit":
+        if not str(payload.get("prompt", "")).startswith(NOT_FROM_USER):
+            report.write_text(STATUS.sub(r"\1interrupted", text, count=1), encoding="utf-8")
+    elif event == "PreToolUse" and payload.get("tool_name") == "AskUserQuestion":
+        decision = {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": ASK_REASON,
+        }
+        print(json.dumps({"hookSpecificOutput": decision}))
+    elif event == "Stop":
+        # Background work in flight wakes the turn again: ending it now is waiting, not stopping.
+        # Only an empty or missing list of it blocks; anything else is unexpected and lets through.
+        if payload.get("stop_hook_active") is False and payload.get("background_tasks", []) == []:
+            print(json.dumps({"decision": "block", "reason": STOP_REASON}))
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        found = running_report(payload["cwd"])
+        if found:
+            act(payload, *found)
+    except (ValueError, KeyError, TypeError, OSError):
+        return
+
+
+if __name__ == "__main__":
+    main()
