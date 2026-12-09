@@ -5,30 +5,34 @@ description: Check in a real browser, through the Playwright MCP, that a website
 
 Verify a real render in the browser — don't claim a visual change works without seeing it.
 
-## Prerequisites (one-time — already set up)
+## Prerequisites (one-time setup)
 
-- **Brave must be running**, with the **Playwright Extension** installed
-  (`mmlmfjhmonkocbjadbfplnigmagldckm`, from the Chrome Web Store).
-- The `playwright` MCP server in `~/.claude.json` is configured for Brave on NixOS:
+- **A Chromium-based browser must be running** (Chrome, Chromium, Brave, Edge...), with the
+  **Playwright Extension** installed (`mmlmfjhmonkocbjadbfplnigmagldckm`, from the Chrome Web Store).
+- **`$BROWSER`** holds that browser's executable, a single one: an absolute path, or a command
+  on `PATH`. The config takes its absolute path, which `command -v "$BROWSER"` prints.
+- **The user data dir** holds the browser's profiles. Open `chrome://version` in the browser:
+  *Profile Path* is the profile (e.g. `.../Default`), and its parent is the user data dir.
+- The `playwright` MCP server in `~/.claude.json`:
   ```
   args: ["-y", "@playwright/mcp@latest", "--extension",
-         "--executable-path", "/run/current-system/sw/bin/brave"]
+         "--executable-path", "<absolute path of $BROWSER>"]
   env:  PLAYWRIGHT_MCP_EXTENSION_TOKEN   = <token from the extension>
-        PWTEST_EXTENSION_USER_DATA_DIR   = /home/zorzi/.config/BraveSoftware/Brave-Browser
+        PWTEST_EXTENSION_USER_DATA_DIR   = <user data dir>
   ```
-- **Why these two extras** (default extension mode assumes Chrome): the relay *spawns a browser*
-  to open the extension's `connect.html`. `--executable-path` makes it launch **Brave** instead
-  of a non-existent `chrome`; `PWTEST_EXTENSION_USER_DATA_DIR` points it at Brave's real
-  logged-in profile. The token in the URL auto-approves the connection (no prompt).
-- On the first browser call a `connect.html` tab briefly opens in Brave as the extension links
-  to the relay; it then drives your live tab (so behind-login pages are already authenticated).
+- **Why these two extras** (default extension mode assumes Chrome at its usual place): the relay
+  *spawns a browser* to open the extension's `connect.html`. `--executable-path` makes it launch
+  `$BROWSER` instead of looking for `chrome`; `PWTEST_EXTENSION_USER_DATA_DIR` points it at the
+  browser's real logged-in profile. The token in the URL auto-approves the connection (no prompt).
+- On the first browser call a `connect.html` tab briefly opens in the browser as the extension
+  links to the relay; it then drives your live tab (so behind-login pages are already authenticated).
 - Changing any of this requires **restarting Claude Code** — the server reads env/args at spawn.
 
 ## The render-check loop
 
 1. **Make sure the dev server is up.** `curl -so /dev/null -w '%{http_code}' <url>` before the first
    browser call, and before dispatching a subagent to drive the browser. Down → ask the user to start it.
-2. **Navigate** — `browser_navigate` to the URL. In extension mode this uses the real Brave tab,
+2. **Navigate** — `browser_navigate` to the URL. In extension mode this uses the real browser tab,
    so anything behind login is already authenticated — no re-login.
 3. **Read structure cheaply first** — `browser_snapshot` returns the accessibility tree (token-cheap).
    Check the expected elements/text/roles are present before spending image tokens.
@@ -51,7 +55,7 @@ question. Don't screenshot every step; screenshot the moment you need to judge a
 
 ## Breakage: "Invalid token provided." in the connect.html tab
 
-Symptom: the first `browser_*` call hangs (~120 s timeout) and Brave opens a `connect.html` tab
+Symptom: the first `browser_*` call hangs (~120 s timeout) and the browser opens a `connect.html` tab
 reading **Invalid token provided.** Yet `claude mcp list` reports *Connected* — the MCP server is
 up; it's the *relay to the extension* that never gets established.
 
@@ -63,7 +67,7 @@ if the profile's site data is cleared. The server puts `?token=…` in the conne
 Recover the extension's real token without going through the UI:
 
 ```
-cd ~/.config/BraveSoftware/Brave-Browser/Default/Local\ Storage/leveldb
+cd "<Profile Path from chrome://version>/Local Storage/leveldb"
 strings -a *.ldb *.log | grep -A1 '^auth-token$'      # next line = the token
 ```
 
@@ -77,16 +81,16 @@ spawns its own server, so every session needs the restart.
 Related variant: `The client uses an unsupported protocol version.` — that one is a version skew,
 update the extension (Chrome Web Store) and/or `@playwright/mcp`.
 
-## Fallback: isolated / headless mode (no Brave, or reproducible CI-style checks)
+## Fallback: isolated / headless mode (no browser open, or reproducible CI-style checks)
 
-Extension mode needs Brave open and reuses your live session. When you instead want a clean,
-reproducible, headless run (or Brave isn't available), swap the server invocation to a launch
-mode. On this NixOS box you MUST point at the system browser so Playwright doesn't try to
-download its own:
+Extension mode needs the browser open and reuses your live session. When you instead want a
+clean, reproducible, headless run, swap the server invocation to a launch mode. Where Playwright
+can't run a browser it downloads itself (NixOS, for one), point it at a Chromium-based browser
+installed on the system, `$BROWSER` or `chromium`, by its absolute path:
 
 ```
 npx -y @playwright/mcp@latest --browser chromium \
-  --executable-path /run/current-system/sw/bin/chromium --headless --isolated
+  --executable-path <absolute path of the browser> --headless --isolated
 ```
 
 Seed auth for behind-login pages with `--storage-state ./auth.json` (a saved cookies/localStorage
