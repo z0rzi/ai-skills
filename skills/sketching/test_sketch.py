@@ -552,6 +552,124 @@ class TerminalTest(SketchCase):
         self.refused("terminal Claude\n", "nothing in: terminal Claude")
 
 
+class CodeTest(SketchCase):
+    """Pseudo-code, coloured by the page, with its holes, its 🤖 lines and its diff."""
+
+    def test_keywords_strings_numbers_and_comments_have_colours_of_their_own_in_both_themes(self):
+        page = self.drawn('code Late payment\n  if total > 100:  # a big order\n    name = "Durand"\n')
+
+        self.assertIn("Late payment", self.labels(page))
+        seen = {}
+        for theme in ["light", "dark"]:
+            page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+            # The words on their own, and the line they are in for the colour of the rest.
+            seen[theme] = page.evaluate(
+                "['if', '100', '\"Durand\"', '# a big order', 'if total > 100:  # a big order']"
+                "  .map(w => getComputedStyle($$('.drawings *').findLast(e => e.innerText == w)).color)"
+            )
+            with self.subTest(theme=theme):
+                self.assertEqual(len(set(seen[theme])), 5, seen[theme])
+        for light, dark in zip(seen["light"], seen["dark"]):
+            self.assertNotEqual(light, dark)
+
+    def test_a_hole_shows_its_options_whole_brackets_in_it_included(self):
+        page = self.drawn("code\n  wait = [❓ 0 · 3 · 7 days]\n  pick([❓ list[0] · list[-1]])  # first or last\n")
+
+        self.assertEqual(self.dashed(page), ["❓ 0 · 3 · 7 days", "❓ list[0] · list[-1]"])
+        self.assertIn("pick(❓ list[0] · list[-1])  # first or last", self.labels(page))
+
+    def test_a_hole_left_open_is_an_error_that_names_its_line(self):
+        result = self.refused("code\n  wait = 1\n  wait = [❓ 3 · [7] days\n", "line 4.2", "--section", "4", "Wait")
+
+        self.assertIn('"[❓ 3 · [7] days" is not closed', result.stderr)
+
+    # Each line of code: where its 🤖 ends if it shows one, where its code starts, its code, and all it shows.
+    LINES = """$$('.drawings [data-line]').map(line => {
+        var robot = [...line.querySelectorAll('*')].find(e => e.innerText == '🤖'), code = $('.src', line);
+        return [robot && robot.getBoundingClientRect().right, code.getBoundingClientRect().left,
+            code.innerText, line.innerText];
+    })"""
+
+    def test_a_line_the_ai_decided_shows_the_mark_apart_from_the_code(self):
+        page = self.drawn("code\n  🤖 remind(after=3)\n  ship(today)\n  if late:\n    🤖 stop()\n")
+
+        decided, plain, _, indented = page.evaluate(self.LINES)
+
+        self.assertLessEqual(decided[0], decided[1])
+        self.assertEqual(decided[2], "remind(after=3)")
+        self.assertIsNone(plain[0])
+        self.assertNotIn("🤖", plain[3])
+        self.assertEqual(plain[1], decided[1])
+        self.assertEqual(indented[2], "  stop()")
+
+    def test_lines_written_with_minus_and_plus_show_as_removed_and_added(self):
+        page = self.drawn("code\n  if late:\n    - remind(after=3)\n    🤖 + remind(after=7)\n")
+
+        lines = page.evaluate(self.LINES)
+        backgrounds = page.evaluate(
+            "$$('.drawings [data-line]').map(l => getComputedStyle(l).backgroundColor.match(/[\\d.]+/g).map(Number))"
+        )
+
+        self.assertEqual([line[2] for line in lines], ["if late:", "  remind(after=3)", "  remind(after=7)"])
+        self.assertEqual([line[3].replace("🤖", "").split()[0] for line in lines], ["if", "-", "+"])
+        plain, removed, added = backgrounds
+        self.assertEqual(plain[-1], 0)
+        self.assertEqual(max(removed[:3]), removed[0])
+        self.assertEqual(max(added[:3]), added[1])
+
+
+class LineNumbersTest(SketchCase):
+    """Lines numbered <section>.<line>, so that the owner can answer "4.3 no"."""
+
+    SECTION = textwrap.dedent("""\
+        === Before
+        code
+          total = price
+          round(total)
+        === After
+        code
+
+          total = price - discount
+
+          round(total)
+        ===
+        table
+          Client | Amount
+          Durand | 1 €
+          Martin | 2 €
+        ===
+        terminal
+          > Rebuild
+          Done
+            in 2s
+        """)
+
+    def test_count_across_the_drawings_of_a_section(self):
+        result = self.draw(self.SECTION, "--section", "4", "Discount")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = self.open(result.stdout.strip())
+
+        lines = page.evaluate(
+            "$$('.drawings [data-line]').map(e => [getComputedStyle(e, '::before').content.replaceAll('\"', ''),"
+            "  e.innerText.split('\\n')[0]])"
+        )
+
+        self.assertEqual(
+            lines,
+            [
+                ["4.1", "total = price"],
+                ["4.2", "round(total)"],
+                ["4.3", "total = price - discount"],
+                ["4.4", "round(total)"],
+                ["4.5", "Durand"],
+                ["4.6", "Martin"],
+                ["4.7", "> Rebuild"],
+                ["4.8", "Done"],
+                ["4.9", "in 2s"],
+            ],
+        )
+
+
 class HandmadeTest(SketchCase):
     """Drawings written by hand in HTML and JavaScript."""
 
@@ -1368,8 +1486,9 @@ class HelpTest(SketchCase):
         self.assertEqual(
             captions,
             ["A flow", "A timeline", "A state machine", "A mind map", "A chart", "Shares"]
-            + ["A table", "A rule to try", "A terminal", "By hand"],
+            + ["A table", "A rule to try", "A terminal", "Pseudo-code", "By hand"],
         )
+        self.assertEqual(self.dashed(page)[-1], "❓ 3 · 7 days")
         self.assertEqual(page.evaluate("$$('input[readonly]').map(i => i.value)"), ["108.00 €"])
         self.assertIn("40 left", page.evaluate("$('iframe').contentDocument.body.innerText"))
 

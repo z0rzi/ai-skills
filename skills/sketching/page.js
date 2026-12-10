@@ -41,13 +41,14 @@ function load() {
   });
 }
 
-// What draws each kind, from its text and the figure it takes the place of. The other kinds are Mermaid's.
-var KINDS = { table: table, terminal: terminal, html: html };
+// What draws each kind, from its text, the figure it takes the place of, and what gives the number of each
+// of its lines. The other kinds are Mermaid's.
+var KINDS = { code: code, table: table, terminal: terminal, html: html };
 
-async function drawIn(box, text, before) {
+async function drawIn(box, text, before, next) {
   var { mark, words } = readMark(text), kind = words.split(' ', 1)[0];
   if (Object.hasOwn(KINDS, kind)) {
-    box.append(KINDS[kind](text, before));
+    box.append(KINDS[kind](text, before, next));
     return;
   }
   // Mermaid does not know the mark in front of its text.
@@ -79,7 +80,8 @@ function showUndecided(label) {
 // The figures of a section, to put over those `before`: each over the one with its caption, or at its rank.
 // What is wrong with them is added to `wrong`.
 async function figures(section, before, wrong) {
-  var made = [];
+  // The lines of a section are numbered across its drawings: 4.1, 4.2...
+  var made = [], lines = 0, next = function () { return section.number + '.' + ++lines; };
   for (var i = 0; i < section.drawings.length; i++) {
     var drawing = section.drawings[i], figure = el('figure', 'fig'), box = el('div'), last = before[i];
     if (drawing.caption) {
@@ -91,7 +93,7 @@ async function figures(section, before, wrong) {
     figure.name = 'drawing ' + (i + 1) + (drawing.caption ? ' (' + drawing.caption + ')' : '');
     made.push(figure);
     try {
-      await drawIn(box, drawing.text, last);
+      await drawIn(box, drawing.text, last, next);
     } catch (e) {
       wrong.push(figure.name + ': ' + e.message);
     }

@@ -31,7 +31,7 @@ MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 OPENING_SECONDS = 3
 
 # What the page runs, in this order.
-SCRIPTS = ["outline.js", "kinds.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
+SCRIPTS = ["outline.js", "kinds.js", "code.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
@@ -382,6 +382,11 @@ drawings:
   In a terminal, what the user types starts with `>`, and the rest is the agent's.
   `?` can be in front of any line there. A `+` is part of the text, as in a diff.
 
+  `code` is pseudo-code, which the page colours. `[❓ <options>]` is a hole: what is
+  still open there. 🤖 in front of a line says the AI decided it; `- ` and `+ ` show a
+  line removed and added. The lines of code, the rows of tables and the lines of
+  terminals are numbered <section>.<line>, across the drawings of the section.
+
   A drawing that fits no other kind is written by hand, which is slower: `html`, then HTML
   with its own styles and scripts, which do not reach the other drawings. The colours of the
   page are var(--c1) to var(--c6), var(--fg) and var(--muted). The drawing is as tall as
@@ -436,6 +441,14 @@ drawings:
       prices    2h
       orders    3h
     ? Shall I tell the client
+  === Pseudo-code
+  code Late payment
+    if order.paid:
+      ship(order, today)  # the same day
+    else:
+      🤖 remind(order, after=[❓ 3 · 7 days])
+      - cancel(order)
+      + hold(order)
   === By hand
   html
     <p>Chairs sold: <input type="range" max="50" value="10" oninput="show(this.value)"></p>
