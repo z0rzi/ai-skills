@@ -7,14 +7,21 @@ function onePart(text, make) {
   return showMark(make(line), line.mark);
 }
 
+// A table may end with a script, for the rule being decided: the owner types in its cells.
 function table(text) {
   return onePart(text, function (line) {
-    return tableOf(line, function (words) { return { words: words }; });
+    var last = linesUnder(line).at(-1), script = last.kind === 'script' && !last.words.includes('|') ? last : null;
+    // Its rows are the lines before it.
+    if (script) line.under.pop();
+    var part = tableOf(line, function (words) { return { words: words }; }, Boolean(script));
+    if (script) followRule(part, script);
+    return part;
   });
 }
 
-// `readRow` gives the words of a row, and the screen it leads to if it does.
-function tableOf(line, readRow) {
+// `readRow` gives the words of a row, and the screen it leads to if it does. In a table `typed` in, each
+// cell is a field, named by its column and its row: "Total Durand", the row being the words of its first cell.
+function tableOf(line, readRow, typed) {
   var part = titled('div', line), made = el('table'), [titles, ...rows] = linesUnder(line).map(withoutLines);
   if (titles.text.startsWith('|')) throw new Error('a row of a table starts with "|": ' + titles.text);
   var columns = titles.text.split('|').map(readMark);
@@ -24,15 +31,22 @@ function tableOf(line, readRow) {
       var column = (columns[i] || {}).mark;
       return readValue(words, column === '?' ? column : row.mark || column);
     });
-    made.append(linked(rowOf('td', cells), read.to));
+    var nameOf = typed && function (i) { return [(columns[i] || {}).words, cells[0].words].join(' ').trim(); };
+    made.append(linked(rowOf('td', cells, nameOf), read.to));
   });
   part.append(made);
   return part;
 }
 
-function rowOf(tag, cells) {
+// With `nameOf`, each cell is a field the owner types in, with the name it gives.
+function rowOf(tag, cells, nameOf) {
   var row = el('tr');
-  cells.forEach(function (cell) { row.append(showMark(el(tag, '', esc(cell.words)), cell.mark)); });
+  cells.forEach(function (cell, i) {
+    var made = el(tag);
+    if (nameOf) made.append(fieldOf(nameOf(i), cell.words));
+    else made.innerHTML = esc(cell.words);
+    row.append(showMark(made, cell.mark));
+  });
   return row;
 }
 

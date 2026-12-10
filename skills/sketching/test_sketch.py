@@ -540,6 +540,211 @@ class RuleTest(SketchCase):
         self.refused(f"screen Order\n{self.FORM}  script en\n    while (true) {{}}\n", "the drawing never")
 
 
+class TableRuleTest(SketchCase):
+    """A table with a script, for the rule being decided: `RuleTest`'s cases, on tables."""
+
+    # 10 € off a price of 100 €, with a tax of 20 %, for order 1042.
+    ORDER = "  Order | Price | Discount | Tax | Total\n  1042 | 100 € | 10 € | 20 % |\n"
+    BEFORE_TAX = (
+        f"table Discount before tax\n{ORDER}  script en\n"
+        "    var net = field['Price 1042'] - field['Discount 1042']\n"
+        "    field['Total 1042'] = net * (1 + field['Tax 1042'] / 100)\n"
+    )
+    AFTER_TAX = (
+        f"table Discount after tax\n{ORDER}  script en\n"
+        "    field['Total 1042'] = field['Price 1042'] * (1 + field['Tax 1042'] / 100)"
+        " - field['Discount 1042']\n"
+    )
+
+    def cells(self, column):
+        """The cells of the column titled `column`, row after row, in each table."""
+        return (
+            "$$('table').flatMap(table => { var [titles, ...rows] = $$('tr', table);"
+            "  var at = $$('th', titles).findIndex(th => th.firstChild.textContent.trim() == "
+            f"{column!r});"
+            "  return at < 0 ? [] : rows.map(row => row.cells[at]); })"
+        )
+
+    def type(self, page, column, value):
+        """Types `value` in each cell of `column`, in place of what is there."""
+        page.evaluate(
+            f"{self.cells(column)}.forEach(cell => {{ var field = $('input', cell);"
+            "  field.focus(); document.execCommand('selectAll');"
+            f"  document.execCommand('insertText', false, {value!r}); }})"
+        )
+
+    def values(self, page, column):
+        return page.evaluate(f"{self.cells(column)}.map(cell => $('input', cell).value)")
+
+    def test_the_result_follows_what_the_owner_types(self):
+        page = self.drawn(f"=== Before tax\n{self.BEFORE_TAX}=== After tax\n{self.AFTER_TAX}")
+        self.assertEqual(self.values(page, "Total"), ["108", "110"])
+
+        self.type(page, "Discount", "50 €")
+
+        self.assertEqual(self.values(page, "Total"), ["60", "70"])
+
+    def test_a_result_cannot_be_typed_in_and_every_other_cell_can(self):
+        page = self.drawn(self.BEFORE_TAX)
+
+        for column in ["Order", "Price", "Discount", "Tax", "Total"]:
+            self.type(page, column, "7")
+
+        self.assertEqual(
+            [self.values(page, column) for column in ["Order", "Price", "Discount", "Tax", "Total"]],
+            [["7"], ["7"], ["7"], ["7"], ["0"]],
+        )
+
+    def test_a_cell_of_any_row_can_be_read_and_written(self):
+        page = self.drawn(
+            "table Score\n  Factor | Weight | Grade\n  Price | 2 | 3\n  Delay | 1 | 4\n  Total | |\n"
+            "  script fr\n"
+            "    field['Grade Total'] = field['Weight Price'] * field['Grade Price']"
+            " + field['Weight Delay'] * field['Grade Delay']\n"
+        )
+        self.assertEqual(self.values(page, "Grade"), ["3", "4", "10"])
+
+        self.type(page, "Weight", "3")
+
+        self.assertEqual(self.values(page, "Grade"), ["3", "4", "21"])
+
+    def test_a_result_has_the_language_of_the_script_and_the_unit_it_is_drawn_with(self):
+        for language, drawn, shown in [
+            ("fr", "0,00 €", "12 340,60 €"),
+            ("fr", "0 € / mois", "12 340,6 € / mois"),
+            ("fr", "0,000 kg", "12 340,600 kg"),
+            ("fr", "", "12 340,6"),
+            ("en", "0.00 €", "12,340.60 €"),
+            ("en", "$0", "$12,340.6"),
+            ("en", "none", "12,340.6"),
+        ]:
+            with self.subTest(language=language, drawn=drawn):
+                page = self.drawn(
+                    "table\n  Order | Date | Version | Total\n"
+                    f"  1042 | May 5, 2026 | 1.2 | {drawn}\n"
+                    f"  script {language}\n    field['Total 1042'] = 12340.6\n"
+                )
+
+                (total,) = self.values(page, "Total")
+                self.assertEqual(" ".join(total.split()), shown)
+
+    def test_a_negative_result_has_its_sign_in_front(self):
+        page = self.drawn(
+            "table\n  Order | Left\n  1042 | $0.00\n  script en\n    field['Left 1042'] = -50\n"
+        )
+
+        self.assertEqual(self.values(page, "Left"), ["-$50.00"])
+
+    def test_a_script_that_does_not_say_its_language_is_an_error(self):
+        self.refused(
+            f"table\n{self.ORDER}  script\n    field['Total 1042'] = 2\n", "script fr"
+        )
+
+    def test_a_result_the_script_reads_is_not_rounded(self):
+        page = self.drawn(
+            "table\n  Order | Price | Net | Total\n  1042 | 1.234 | 0.00 € | 0.00 €\n  script en\n"
+            "    field['Net 1042'] = field['Price 1042']\n"
+            "    field['Total 1042'] = field['Net 1042'] * 100\n"
+        )
+        self.assertEqual(self.values(page, "Net") + self.values(page, "Total"), ["1.23 €", "123.40 €"])
+
+        self.type(page, "Price", "2.345")
+        self.assertEqual(self.values(page, "Total"), ["234.50 €"])
+
+    def test_reads_numbers_as_the_owner_writes_them_and_words_as_they_are(self):
+        numbers = {
+            "en": {
+                "1 240,50 €": 1240.5, "3 days": 3, "-0.5": -0.5, "$1,200.50": 1200.5, "-$20": -20,
+                "1,200": 1200, "0,125": 0.125, "800 € / month": 800,
+            },
+            "fr": {"1 240,50 €": 1240.5, "1,500 kg": 1.5, "12.5": 12.5, "900 € HT": 900},
+        }
+        for language, typed in numbers.items():
+            page = self.drawn(
+                "table\n  Order | Client | Amount | Shown\n  1042 | Martin | |\n"
+                f"  script {language}\n"
+                "    field['Shown 1042'] = `${field['Client 1042']} ${field['Amount 1042'] * 2}`\n"
+            )
+            for words, number in typed.items():
+                with self.subTest(language=language, typed=words):
+                    self.type(page, "Amount", words)
+
+                    self.assertEqual(self.values(page, "Shown"), [f"Martin {number * 2:g}"])
+
+    def test_words_that_start_with_a_number_are_words(self):
+        for words in ["30 jours fin de mois", "12 rue de la Paix"]:
+            with self.subTest(words):
+                page = self.drawn(
+                    f"table\n  Order | Terms | Shown\n  1042 | {words} |\n"
+                    "  script fr\n    field['Shown 1042'] = `${field['Terms 1042']}`\n"
+                )
+
+                self.assertEqual(self.values(page, "Shown"), [words])
+
+    def test_a_cell_with_nothing_in_it_counts_for_nothing(self):
+        page = self.drawn(
+            "table\n  Order | Client | Price | Shipping | Gift | Total | Label\n"
+            "  1042 | Martin | 100 € | 10 € | | |\n  script en\n"
+            "    field['Total 1042'] = field['Price 1042'] + field['Shipping 1042'] + field['Gift 1042']\n"
+            "    field['Label 1042'] = 'For ' + field['Client 1042']\n"
+        )
+        self.assertEqual(self.values(page, "Total"), ["110"])
+
+        self.type(page, "Client", " ")
+        self.type(page, "Shipping", " ")
+        self.assertEqual(self.values(page, "Total"), ["100"])
+        self.assertEqual(self.values(page, "Label"), ["For "])
+
+        self.type(page, "Shipping", "-")
+        self.assertEqual(self.values(page, "Total"), [""])
+
+    def test_no_result_is_left_from_what_was_typed_before(self):
+        page = self.drawn(
+            "table\n  Order | Price | Discount | Total\n  1042 | 200 | none |\n  script en\n"
+            "    if (field['Price 1042'] > 100) {\n      field['Discount 1042'] = '10 %'\n    }\n"
+            "    field['Total 1042'] = field['Price 1042'] * 2\n"
+        )
+        self.assertEqual(self.values(page, "Discount"), ["10 %"])
+
+        self.type(page, "Price", "50")
+        self.assertEqual(self.values(page, "Discount") + self.values(page, "Total"), ["none", "100"])
+
+        self.type(page, "Price", "a lot")
+        self.assertEqual(self.values(page, "Discount") + self.values(page, "Total"), ["", ""])
+
+    def test_a_script_that_fails_is_an_error(self):
+        rules = {
+            "field['Total 1042'] = amount * 2": "amount is not defined",
+            "field['Total 1042'] = (2": "Unexpected token",
+            "field['Total 1042'] = field['Amount 1042'] * 2": "no field Amount 1042",
+            "field.Total = 2": "no field Total",
+            "field['Total 1042'] = field['Client 1042'] * 2": "Total 1042 would be NaN",
+        }
+        for rule, why in rules.items():
+            with self.subTest(rule):
+                table = "table\n  Order | Client | Total\n  1042 | Martin |\n"
+                self.refused(f"{table}  script en\n    {rule}\n", why)
+
+    def test_a_missing_cell_names_those_there_are(self):
+        self.refused(
+            "table\n  Order | Total\n  1042 |\n  script en\n    field.Total = 2\n",
+            "Order 1042, Total 1042",
+        )
+
+    def test_a_cell_the_script_names_that_two_rows_have_is_an_error(self):
+        self.refused(
+            "table\n  Client | Total\n  Durand |\n  Durand |\n  script en\n"
+            "    field['Total Durand'] = 2\n",
+            "two fields Total Durand",
+        )
+
+    def test_a_script_with_nothing_under_it_is_an_error(self):
+        self.refused(f"table\n{self.ORDER}  script alert(1)\n", "nothing in: script alert(1)")
+
+    def test_a_script_that_never_ends_is_an_error(self):
+        self.refused(f"table\n{self.ORDER}  script en\n    while (true) {{}}\n", "the drawing never")
+
+
 class TableTest(SketchCase):
     def test_a_table_is_drawn_from_its_rows(self):
         page = self.drawn(

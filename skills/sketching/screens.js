@@ -28,10 +28,8 @@ var PARTS = {
     return listOf('div', line, function (field) {
       if (field.kind === 'button') return showMark(buttonOf(field.rest), field.mark);
       var [, name, words] = field.words.match(/^([^:]*):?(.*)/), value = readValue(words, field.mark);
-      var label = el('label', '', esc(name)), input = el('input');
-      input.name = name.trim();
-      input.defaultValue = value.words;
-      label.append(input);
+      var label = el('label', '', esc(name));
+      label.append(fieldOf(name.trim(), value.words));
       return showMark(label, value.mark);
     });
   },

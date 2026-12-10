@@ -1,4 +1,12 @@
-// The script of a screen, for the rule being decided: it runs again each time the owner types.
+// The script of a screen or a table, for the rule being decided: it runs again each time the owner types.
+
+// A field the owner types in, named `name`, with the words it is drawn with.
+function fieldOf(name, words) {
+  var input = el('input');
+  input.name = name;
+  input.defaultValue = words;
+  return input;
+}
 
 // The number `words` are in `language`, "en" or "fr", and how it is written: "1 240,50 €", "-$1,240.50",
 // "800 € / month", "3 days". Its value is NaN if they are not one.
@@ -24,8 +32,8 @@ function textUnder(line) {
   return line.under.map(function (under) { return under.text + '\n' + textUnder(under); }).join('');
 }
 
-// `field` in the script has the fields of `screen`, by name. Those it writes are its results.
-function followRule(screen, script) {
+// `field` in the script has the fields of `part`, a screen or a table, by name. Those it writes are its results.
+function followRule(part, script) {
   linesUnder(script);
   var language = script.rest;
   if (!['en', 'fr'].includes(language)) throw new Error('"script fr" or "script en", for how its numbers are written');
@@ -45,10 +53,12 @@ function followRule(screen, script) {
       return true;
     },
   });
+  // The field `name`. Two rows of a table may have one first cell, and so two fields of one name.
   function inputOf(name) {
-    var input = $$('input', screen).find(function (input) { return input.name === name; });
-    if (!input) throw new Error('no field ' + name);
-    return input;
+    var inputs = $$('input', part), named = inputs.filter(function (input) { return input.name === name; });
+    if (named.length > 1) throw new Error('two fields ' + name);
+    if (!named.length) throw new Error('no field ' + name + ', only: ' + inputs.map(function (other) { return other.name; }).join(', '));
+    return named[0];
   }
   // The number in a field, or its words. An empty field is 0, unless it was drawn with words.
   function valueOf(input) {
@@ -60,7 +70,7 @@ function followRule(screen, script) {
     return input.value;
   }
   rule(field);
-  screen.addEventListener('input', function () {
+  part.addEventListener('input', function () {
     results.forEach(function (_, input) {
       input.value = input.defaultValue;
       results.set(input, undefined);
