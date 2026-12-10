@@ -25,7 +25,8 @@ to `/implement-dirty`. `/what-now` says where things stand and which skill to ru
 - **Brainstorm** (`brainstorming`, `brainstorm`, `brainstorm-ux`): think out loud with
   Claude, no plan and no action until you end it.
 - **Grill** (`grilling`, `grill`, `grill-classic`, `sketching`): a relentless interview
-  that settles every decision of a plan, with drawings of what each answer changes.
+  that settles every decision of a plan, with a page in the browser that draws what it has
+  settled as a document: a story, then pseudo-code, tables, charts and mockups.
 - **Quiz** (`quizzing`, `quiz`, `quiz-triage`): open decisions put to you one clickable
   question at a time.
 - **Tickets** (`setup-ticket-tracker`, `to-ticket`, `triage`, `scan-tickets`, `what-now`,
@@ -112,7 +113,7 @@ The skills with scripts carry their tests (Python `unittest`, standard library o
 ```sh
 (cd skills/afk && python3 -m unittest test_afk)
 (cd skills/setup-ticket-tracker && python3 -m unittest test_tickets)
-(cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch)   # test_sketch needs Brave, ~3 min
+(cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch)   # test_sketch needs Brave, ~4.5 min
 ```
 
 ## Credits

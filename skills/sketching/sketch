@@ -364,6 +364,9 @@ without moving: a pill says which sections were redrawn.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.
+
+The --help of each command has its examples: `sketch draw --help` for the story, the
+sections and the questions they serve, `sketch redrawing --help` for a section being redrawn.
 """
 
 HELP_DRAWINGS = """\
@@ -380,7 +383,8 @@ drawings:
 
   `scatter <title>` is drawn by the page: its axes, `x-axis <name>` and `y-axis <name>`,
   then a point per line, `<label>: <x> <y>`. Points under `series <name>` lines are in
-  several series, a colour each.
+  several series, a colour each up to 6: a 7th takes the colour of the 1st. `?` or `+` in
+  front of a point is part of its label, not a mark.
 
   `?` in front of a drawing says it is undecided, and `+` that it is new in what exists.
   In a table, they can be in front of a row too. In a Mermaid diagram, `?` can be in
@@ -390,9 +394,10 @@ drawings:
   mark for the whole column, and a value can be undecided too: `Durand | ? 10 %`.
 
   A table can end with a script, in JavaScript, for the rule being decided: the user types
-  in its cells and sees what it gives. `field['Total 1042']` is the cell of the column
-  Total in the row whose first cell is 1042: a number if it reads as one (`1 240,50 €`,
-  `3 days`), or its words. The cells the script writes are its results: the user cannot
+  in its cells and sees what it gives. `field['Weight Price']` is the cell of the column
+  Weight in the row whose first cell is Price, any row: a number if it reads as one
+  (`1 240,50 €`, `3 days`), or its words. A table of weights shows every factor of a
+  calculation, as below. The cells the script writes are its results: the user cannot
   type in them. A number gets the unit and the decimals its cell is drawn with, such as
   `0.00 €`. `script fr` reads and writes the numbers in French, `script en` in English.
 
@@ -456,12 +461,17 @@ drawings:
     Durand | 10 % | 12 %
     + Martin | none | 5 %
   === A rule to try
-  table Discount before tax
-    Order | Price | Discount | Tax | Total
-    1042 | 100 € | 10 € | 20 % | 0.00 €
+  table Score of a supplier
+    Factor | Weight | Grade
+    Price | 2 | 3
+    Delay | 1 | 4
+    Quality | 1 | 4
+    Score | | 0.0
     script en
-      const net = field['Price 1042'] - field['Discount 1042']
-      field['Total 1042'] = net * (1 + field['Tax 1042'] / 100)
+      const weights = field['Weight Price'] + field['Weight Delay'] + field['Weight Quality']
+      field['Grade Score'] = (field['Weight Price'] * field['Grade Price']
+        + field['Weight Delay'] * field['Grade Delay']
+        + field['Weight Quality'] * field['Grade Quality']) / weights
   === A terminal
   terminal
     > Rebuild the report
@@ -497,8 +507,9 @@ again, it takes the place of the one before. A number removed is retired: it is 
 or not, until the next round.
 
   sketch draw /tmp/session --section 3 "Paid orders" --asking Q7 Q8 <<'EOF'
-  flowchart LR
-    A[Order sent] --> B[Paid]
+  code
+    if order.paid:
+      ship(order, today)
   EOF
 
 --story draws the story, over the one before: a line `<N> <decision>` per decision, tied to
@@ -557,7 +568,7 @@ def main():
         added.set_defaults(run=run)
         return added
 
-    draw = command("draw", command_draw, "put drawings on the page", HELP_DRAW)
+    draw = command("draw", command_draw, "put the story or a section on the page", HELP_DRAW)
     place = draw.add_mutually_exclusive_group(required=True)
     # Sketches are gone: one asked for is refused with a message that says so.
     place.add_argument("--sketch", help=argparse.SUPPRESS)

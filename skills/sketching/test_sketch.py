@@ -1885,9 +1885,37 @@ class HelpTest(SketchCase):
             + ["A table", "A rule to try", "A terminal", "Pseudo-code", "By hand"],
         )
         self.assertEqual(self.dashed(page)[-1], "❓ 3 · 7 days")
-        self.assertEqual(page.evaluate("$$('input[readonly]').map(i => i.value)"), ["108.00 €"])
+        # The weights of a rule are read from any row: the owner sees every factor of it.
+        self.assertEqual(page.evaluate("$$('input[readonly]').map(i => i.value)"), ["3.5"])
         self.assertIn("40 left", page.evaluate("$('iframe').contentDocument.body.innerText"))
         page.evaluate("new Promise(resolve => setInterval(() => { if ($$('.drawings .point').length == 3) resolve(); }, 50))")
+
+    def test_the_examples_of_the_commands_work_as_written(self):
+        # The section the examples do not draw, and `redrawing` names.
+        self.draw(FLOW, "--section", "4", "Late payments")
+
+        self.assertEqual(self.run_examples("draw"), 2)
+        self.assertEqual(self.run_examples("redrawing"), 1)
+        page = self.open(self.folder / "sketch.html")
+        self.assertIn("Paid orders ship the same day", self.labels(page))
+        self.assertIn("Q7", page.evaluate(f"{SECTION}('Paid orders').innerText"))
+        self.assertIn("being redrawn", page.evaluate(f"{SECTION}('Paid orders').innerText"))
+        self.assertEqual(self.run_examples("remove"), 2)
+
+    def run_examples(self, command):
+        """Runs the examples of the help of `command` on this page, and says how many it ran."""
+        help = self.sketch(command, "--help").stdout
+        # An example: `sketch ...` on a line, with the lines of its here-document if it has one.
+        examples = re.findall(r"^  sketch .*?(?:<<'EOF'\n.*?\n  EOF)?$", help, re.M | re.S)
+        for example in examples:
+            result = subprocess.run(
+                ["bash", "-c", textwrap.dedent(example).replace("/tmp/session", str(self.folder))],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PATH": f"{SCRIPT.parent}:{os.environ['PATH']}"},
+            )
+            self.assertEqual(result.returncode, 0, f"{example}\n{result.stderr}")
+        return len(examples)
 
 
 if __name__ == "__main__":
