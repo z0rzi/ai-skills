@@ -6,6 +6,7 @@ What it does is its help: the HELP_* texts below.
 
 import argparse
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -34,6 +35,13 @@ SCRIPTS = ["outline.js", "kinds.js", "rules.js", "handmade.js", "enlarge.js", "p
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
+
+# The number of a section, and of its line in the story.
+NUMBER = re.compile(r"[1-9][0-9]*")
+# The lines of a story: a heading, or a decision with its number.
+HEADING = re.compile(r"##[ \t]+(\S.*)")
+DECISION = re.compile(rf"({NUMBER.pattern})[ \t]+(\S.*)")
+QUESTION = re.compile(rf"Q{NUMBER.pattern}")
 
 PAGE = """<!DOCTYPE html>
 <html>
@@ -98,11 +106,14 @@ def write(path, content):
 class Page:
     """The page in a folder: a file the browser opens, and the script it reads its content from.
 
-    Its content is a list of places, from top to bottom: each a part of the Big picture, with its
-    drawings. A part is `changed` when it was drawn since the round started.
+    Its content is the Big picture: its `story`, its `sections` in number order, and the numbers
+    `retired` with the sections removed. The story is a list of headings, each with its lines; the
+    first has no heading when lines come before any. A section is `changed` when it was drawn since
+    the round started, and `asking` holds the questions of the round it serves.
     """
 
     CONTENT = "content = "
+    EMPTY = {"story": None, "sections": [], "retired": []}
 
     def __init__(self, folder):
         folder = folder.resolve()
@@ -111,15 +122,15 @@ class Page:
 
     @contextlib.contextmanager
     def edit(self):
-        """The places on the page, to change: what is in the list at the end goes on the page."""
+        """The content of the page, to change: what it holds at the end goes on the page."""
         with self.alone():
-            places = []
+            content = copy.deepcopy(self.EMPTY)
             if self.script.exists():
-                places = json.loads(self.script.read_text().removeprefix(self.CONTENT))
-            yield places
-            if not places and not self.file.exists():
+                content = json.loads(self.script.read_text().removeprefix(self.CONTENT))
+            yield content
+            if content == self.EMPTY and not self.file.exists():
                 return
-            write(self.script, (self.CONTENT + json.dumps(places)).encode())
+            write(self.script, (self.CONTENT + json.dumps(content)).encode())
             if not self.file.exists():
                 write(self.file, self.html().encode())
 
@@ -162,26 +173,70 @@ def parse(text):
     return [{"caption": caption, "text": text.strip("\n")} for caption, text in drawings]
 
 
-def is_place(place, other):
-    """Whether `place` and `other` are one place of the page: of one kind, under one name."""
-    return (place["kind"], place["name"]) == (other["kind"], other["name"])
+def number(words):
+    """The section number in `words`."""
+    if not NUMBER.fullmatch(words):
+        raise Refused(f'"{words}" is no section number: 1, 2, 3...')
+    return int(words)
 
 
-def put(place, places):
-    """Puts `place` among `places`, over the one with its name if there is one."""
-    for i, old in enumerate(places):
-        if is_place(old, place):
-            places[i] = place
-            return
-    places.append(place)
+def read_story(text):
+    """The story in `text`, as the page holds it: its headings, each with its lines."""
+    story = []
+    for line in text.splitlines():
+        line = line.strip()
+        if heading := HEADING.fullmatch(line):
+            story.append({"heading": heading[1], "lines": []})
+        elif decision := DECISION.fullmatch(line):
+            if not story:
+                story.append({"heading": None, "lines": []})
+            story[-1]["lines"].append({"number": int(decision[1]), "text": decision[2]})
+        elif line:
+            raise Refused(f'"{line}" is no line of a story: "## <heading>" or "<N> <decision>"')
+    if not story:
+        raise Refused("no story on standard input")
+    for given, what in [
+        (story_numbers(story), "a number is one decision"),
+        (story_headings(story), "a heading is one place"),
+    ]:
+        twice = [one for one in given if given.count(one) > 1]
+        if twice:
+            raise Refused(f"{twice[0]} twice in the story: {what}")
+    return story
 
 
-def check(place):
-    """Refuses a place whose drawings are broken, from how a page of its own renders."""
+def story_numbers(story):
+    return [line["number"] for heading in story for line in heading["lines"]]
+
+
+def story_headings(story):
+    return [heading["heading"] for heading in story if heading["heading"] is not None]
+
+
+def refuse_retired(numbers, content):
+    """Refuses `numbers` if one is retired: it would give an old number a new meaning."""
+    retired = sorted(set(numbers) & set(content["retired"]))
+    if retired:
+        raise Refused(f"{retired[0]} is retired: its section was removed, and its number with it")
+
+
+def put(section, sections):
+    """Puts `section` among `sections`, over the one with its number if there is one. The questions
+    that one serves stay until the round ends."""
+    for old in sections:
+        if old["number"] == section["number"]:
+            asked = sorted({*old["asking"], *section["asking"]}, key=lambda q: int(q[1:]))
+            section["asking"] = asked
+    sections[:] = [old for old in sections if old["number"] != section["number"]] + [section]
+    sections.sort(key=lambda old: old["number"])
+
+
+def check(section):
+    """Refuses a section whose drawings are broken, from how a page of its own renders."""
     with tempfile.TemporaryDirectory(prefix="sketch-") as folder:
         page = Page(Path(folder))
-        with page.edit() as places:
-            places.append(place)
+        with page.edit() as content:
+            content["sections"].append(section)
         try:
             with headless.Page(page.file) as opened:
                 wrong = opened.evaluate("problems")
@@ -193,21 +248,22 @@ def check(place):
 
 def command_draw(args):
     if args.sketch is not None:
-        raise Refused("Sketches are gone: the page holds the Big picture alone, drawn with --part")
-    drawings = parse(sys.stdin.read())
-    if not drawings:
-        raise Refused("no drawing on standard input")
-    place = {"kind": "part", "name": args.part, "drawings": drawings, "changed": True}
+        raise Refused(
+            "Sketches are gone: the page holds the Big picture alone, drawn with --story and --section"
+        )
+    if args.story and args.asking:
+        raise Refused("--asking goes with --section: a question is about a section")
+    text = sys.stdin.read()
     page = Page(args.folder)
     first = not page.file.exists()
-    check(place)
+    change = story_change(text) if args.story else section_change(args, text)
     args.folder.mkdir(parents=True, exist_ok=True)
-    with page.edit() as places:
+    with page.edit() as content:
         if not first and not page.file.exists():
             raise Refused("the page was deleted while the drawing was checked")
         # Another first drawing may have been quicker.
         first = not page.file.exists()
-        put(place, places)
+        change(content)
     print(page.file)
     if first and not open_in_browser(page.file):
         print("sketch: the page could not be opened in the browser", file=sys.stderr)
@@ -227,18 +283,61 @@ def open_in_browser(file):
         return False
 
 
+def story_change(text):
+    """What drawing the story `text` does to the content of the page."""
+    story = read_story(text)
+
+    def change(content):
+        refuse_retired(story_numbers(story), content)
+        content["story"] = story
+
+    return change
+
+
+def section_change(args, text):
+    """What drawing the section `args` name, from the drawings in `text`, does to the content of the
+    page, once the drawings are checked."""
+    section = {
+        "number": number(args.section[0]),
+        "title": args.section[1],
+        "drawings": parse(text),
+        "changed": True,
+        "asking": args.asking or [],
+    }
+    for question in section["asking"]:
+        if not QUESTION.fullmatch(question):
+            raise Refused(f'"{question}" is no question: Q and its number, such as Q7')
+    if not section["drawings"]:
+        raise Refused("no drawing on standard input")
+    check(section)
+
+    def change(content):
+        refuse_retired([section["number"]], content)
+        put(section, content["sections"])
+
+    return change
+
+
 def command_remove(args):
-    with Page(args.folder).edit() as places:
-        gone = {"kind": "part", "name": args.part}
-        if not [place for place in places if is_place(place, gone)]:
-            raise Refused(f"no part {args.part} on the page")
-        places[:] = [place for place in places if not is_place(place, gone)]
+    with Page(args.folder).edit() as content:
+        if args.story:
+            if content["story"] is None:
+                raise Refused("no story on the page")
+            content["story"] = None
+            return
+        gone = number(args.section)
+        sections = content["sections"]
+        if gone not in [section["number"] for section in sections]:
+            raise Refused(f"no section {gone} on the page")
+        sections[:] = [section for section in sections if section["number"] != gone]
+        content["retired"].append(gone)
 
 
 def command_round(args):
-    with Page(args.folder).edit() as places:
-        for place in places:
-            place["changed"] = False
+    with Page(args.folder).edit() as content:
+        for section in content["sections"]:
+            section["changed"] = False
+            section["asking"] = []
 
 
 def command_delete(args):
@@ -246,9 +345,9 @@ def command_delete(args):
 
 
 HELP_ABOUT = """\
-Puts the drawings of a grilling on a page on this machine, in the user's light or dark
-theme: the parts of the Big picture, each under its name. The page opens by itself at
-the first drawing, and follows the next ones.
+Puts the Big picture of a grilling on a page on this machine, in the user's light or dark
+theme: a story at the top, a line per decision, then a numbered section per decision,
+with its drawings. The page opens by itself at the first drawing, and follows the next ones.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.
@@ -348,28 +447,42 @@ drawings:
 """
 
 HELP_DRAW = """\
-Puts the drawings on standard input on the page of <folder>, as one part of the Big
-picture, and prints the path of the page. Drawn again under the same name, it takes the
-place of the one before. The folder is created if there is none.
+Puts what is on standard input on the page of <folder>, and prints the path of the page.
+The folder is created if there is none.
 
-  sketch draw /tmp/session --part "An order" <<'EOF'
+--section draws section N of the Big picture from the drawings on standard input. Drawn
+again, it takes the place of the one before. A number removed is retired: it is refused.
+--asking names the questions of this round the section serves: they stay, drawn again
+or not, until the next round.
+
+  sketch draw /tmp/session --section 3 "Paid orders" --asking Q7 Q8 <<'EOF'
   flowchart LR
     A[Order sent] --> B[Paid]
   EOF
-  sketch draw /tmp/session --part "An order" < order.txt
+
+--story draws the story, over the one before: a line `<N> <decision>` per decision, tied to
+section N, under `## <heading>` lines if it has some. 🤖 after the number says the AI
+decided it. The sections sit in number order under the heading of their line.
+
+  sketch draw /tmp/session --story <<'EOF'
+  ## Orders
+  3 Paid orders ship the same day
+  4 🤖 A late payment is reminded after 3 days
+  EOF
 
 Kinds of drawing, each with an example: sketch --help
 """
 
 HELP_REMOVE = """\
-Takes a part of the Big picture off the page.
+Takes a section or the story off the page. The number of a section removed is retired.
 
-  sketch remove /tmp/session --part "An order"
+  sketch remove /tmp/session --section 3
+  sketch remove /tmp/session --story
 """
 
 HELP_ROUND = """\
-Starts a new round: from now on, the parts of the Big picture that get drawn are marked
-as changed, and the marks of the last round leave.
+Starts a new round: from now on, the sections that get drawn are marked as changed, and
+the marks of the last round leave, those of the questions asked too.
 """
 
 HELP_DELETE = """\
@@ -401,9 +514,13 @@ def main():
     place = draw.add_mutually_exclusive_group(required=True)
     # Sketches are gone: one asked for is refused with a message that says so.
     place.add_argument("--sketch", help=argparse.SUPPRESS)
-    place.add_argument("--part", metavar="<name>", help="this part of the Big picture")
-    remove = command("remove", command_remove, "take a part off the page", HELP_REMOVE)
-    remove.add_argument("--part", metavar="<name>", required=True, help="this part of the Big picture")
+    place.add_argument("--section", nargs=2, metavar=("<N>", "<title>"), help="section N, under this title")
+    place.add_argument("--story", action="store_true", help="the story")
+    draw.add_argument("--asking", nargs="+", metavar="<Q>", help="the questions the section serves")
+    remove = command("remove", command_remove, "take a section or the story off the page", HELP_REMOVE)
+    target = remove.add_mutually_exclusive_group(required=True)
+    target.add_argument("--section", metavar="<N>", help="section N, whose number is retired")
+    target.add_argument("--story", action="store_true", help="the story")
     command("round", command_round, "start a new round", HELP_ROUND)
     command("delete", command_delete, "delete the page", HELP_DELETE)
     args = parser.parse_args()

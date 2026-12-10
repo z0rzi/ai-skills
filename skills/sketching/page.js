@@ -1,7 +1,7 @@
 // Draws the page's content, read from the script beside it, and follows it as it changes.
 // `problems` settles once it is there, on what is wrong with its drawings: one message each.
 
-var problems, content, drawn = 0, sections = {};
+var problems, content, drawn = 0, sections = {}, headingBoxes = {}, story = el('div', 'story');
 
 // Mermaid's `base` theme works shades out of real colours, so it cannot take CSS variables.
 function themeColours() {
@@ -76,12 +76,12 @@ function showUndecided(label) {
   (box || label).classList.add(MARKS['?']);
 }
 
-// The figures of a place, to put over those `before`: each over the one with its caption, or at its rank.
+// The figures of a section, to put over those `before`: each over the one with its caption, or at its rank.
 // What is wrong with them is added to `wrong`.
-async function figures(place, before, wrong) {
+async function figures(section, before, wrong) {
   var made = [];
-  for (var i = 0; i < place.drawings.length; i++) {
-    var drawing = place.drawings[i], figure = el('figure', 'fig'), box = el('div'), last = before[i];
+  for (var i = 0; i < section.drawings.length; i++) {
+    var drawing = section.drawings[i], figure = el('figure', 'fig'), box = el('div'), last = before[i];
     if (drawing.caption) {
       figure.appendChild(el('figcaption', '', esc(drawing.caption)));
       figure.caption = drawing.caption;
@@ -99,35 +99,107 @@ async function figures(place, before, wrong) {
   return made;
 }
 
-// The section of a place. One that has not changed is left alone, with what the owner did in it.
-async function sectionOf(place, colours, wrong) {
-  var key = place.kind + ' ' + place.name, section = sections[key];
-  if (!section) {
-    section = sections[key] = el('section', place.kind, '<h2>' + esc(place.name) + '</h2>');
-    section.appendChild(el('div', 'drawings'));
+// The marks of a section, on it and on its line of the story: changed since the round started, and the
+// questions of the round it serves.
+function marksOf(section) {
+  var asking = section ? section.asking : [];
+  return {
+    classes: [section && section.changed && 'changed', asking.length && 'asking'].filter(Boolean).join(' '),
+    questions: asking.length ? ' <span class="questions">' + asking.map(esc).join(' ') + '</span>' : '',
+  };
+}
+
+function numbered(number, words) {
+  return '<b class="number">' + number + '</b> ' + esc(words);
+}
+
+// The story, from its headings with their lines, each line tied to the section of its number when there is one.
+// Drawn again only when it changes.
+function storyOf(told, byNumber) {
+  var html = told.map(function (heading) {
+    return (heading.heading === null ? '' : '<h2>' + esc(heading.heading) + '</h2>') + heading.lines.map(function (line) {
+      var section = byNumber[line.number], marks = marksOf(section), words = numbered(line.number, line.text);
+      if (section) words = '<a href="#section-' + line.number + '">' + words + '</a>';
+      return '<div class="line ' + marks.classes + '">' + words + marks.questions + '</div>';
+    }).join('');
+  }).join('');
+  if (story.from !== html) story.innerHTML = story.from = html;
+  return story;
+}
+
+// The headings below the story, each with the numbers of its sections: those of its lines. The sections
+// with no line go with those under no heading, at the end if all lines have one.
+function headingsOf(content) {
+  var headings = (content.story || []).map(function (heading) {
+    return { heading: heading.heading, numbers: heading.lines.map(function (line) { return line.number; }) };
+  });
+  var told = headings.flatMap(function (heading) { return heading.numbers; });
+  var untold = content.sections.map(function (s) { return s.number; }).filter(function (n) { return !told.includes(n); });
+  if (untold.length) {
+    var none = headings.find(function (heading) { return heading.heading === null; });
+    if (!none) headings.push(none = { heading: null, numbers: [] });
+    none.numbers.push(...untold);
   }
-  var from = JSON.stringify([place.drawings, colours]);
-  if (section.from !== from) {
-    var box = section.lastChild;
-    box.replaceChildren(...await figures(place, $$('figure', box), wrong));
-    section.from = from;
+  return headings.map(function (heading) {
+    var under = content.sections.filter(function (s) { return heading.numbers.includes(s.number); });
+    return { heading: heading.heading, sections: under.sort(function (a, b) { return a.number - b.number; }) };
+  }).filter(function (heading) { return heading.sections.length; });
+}
+
+// The box of a heading, which its sections go in, side by side.
+function headingOf(heading) {
+  var key = JSON.stringify(heading), made = headingBoxes[key];
+  if (!made) {
+    made = headingBoxes[key] = el('div', 'heading', heading === null ? '' : '<h2>' + esc(heading) + '</h2>');
+    made.appendChild(el('div', 'sections'));
   }
-  section.classList.toggle('changed', place.changed);
-  return section;
+  return made;
+}
+
+// The section of its number. Its drawings, when they have not changed, are left alone, with what the owner did in them.
+async function sectionOf(section, colours, wrong) {
+  var made = sections[section.number];
+  if (!made) {
+    made = sections[section.number] = el('section', '', '<h3></h3>');
+    made.id = 'section-' + section.number;
+    made.appendChild(el('div', 'drawings'));
+  }
+  var marks = marksOf(section), title = numbered(section.number, section.title) + marks.questions;
+  if (made.titled !== title) made.firstChild.innerHTML = made.titled = title;
+  var from = JSON.stringify([section.drawings, colours]);
+  if (made.from !== from) {
+    var box = made.lastChild;
+    box.replaceChildren(...await figures(section, $$('figure', box), wrong));
+    made.from = from;
+  }
+  made.className = marks.classes;
+  return made;
+}
+
+// Puts `children` in `box` in this order, and takes the others off. One that stays is never taken off:
+// the browser would lose the owner's place.
+function arrange(box, children) {
+  [...box.children].forEach(function (child) { if (!children.includes(child)) child.remove(); });
+  children.forEach(function (child, i) { if (box.children[i] !== child) box.insertBefore(child, box.children[i]); });
 }
 
 async function draw() {
-  var colours = themeColours(), wrong = [], shown = [], main = $('main');
+  var colours = themeColours(), wrong = [], shown = [], byNumber = {};
   mermaid.initialize({
     startOnLoad: false,
     suppressErrorRendering: true,
     theme: 'base',
     themeVariables: colours,
   });
-  for (var place of content) shown.push(await sectionOf(place, colours, wrong));
-  // A section that stays is never taken off the page: the browser would lose the owner's place.
-  $$('section').forEach(function (s) { if (!shown.includes(s)) s.remove(); });
-  shown.forEach(function (s, i) { if (main.children[i] !== s) main.insertBefore(s, main.children[i]); });
+  content.sections.forEach(function (section) { byNumber[section.number] = section; });
+  if (content.story) shown.push(storyOf(content.story, byNumber));
+  for (var heading of headingsOf(content)) {
+    var made = headingOf(heading.heading), under = [];
+    for (var section of heading.sections) under.push(await sectionOf(section, colours, wrong));
+    arrange(made.lastChild, under);
+    shown.push(made);
+  }
+  arrange($('main'), shown);
   followEnlarged();
   // A frame loads once it is on the page.
   for (var frame of $$('iframe')) {

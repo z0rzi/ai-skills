@@ -54,8 +54,8 @@ class SketchCase(unittest.TestCase):
         self.folder = Path(tmp.name)
 
     def draw(self, text, *place, env=None):
-        """Draws `text` as the part of the Big picture `place` names, or as Orders."""
-        place = place or ("--part", "Orders")
+        """Draws `text` where `place` says on the page, or as its section 1, Orders."""
+        place = place or ("--section", "1", "Orders")
         return self.sketch("draw", str(self.folder), *place, input=text, env=env)
 
     def sketch(self, *args, input="", env=None):
@@ -108,6 +108,7 @@ class SketchCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(why, result.stderr)
         self.assertIn("Durand", self.labels(self.open(before.stdout.strip())))
+        return result
 
 
 class KindsTest(SketchCase):
@@ -445,8 +446,8 @@ class TableTest(SketchCase):
         page = self.drawn("table\n  Client | + Discount | Margin\n  Durand | 10 % | 30 %\n  + Martin | 5 % | 20 %\n")
 
         new, plain, changed = page.evaluate(
-            "['Martin', 'Durand', 'Orders'].map(words => getComputedStyle("
-            "  $$('h2, td').find(e => e.innerText == words)).backgroundColor)"
+            "['Martin', 'Durand', '1 Orders'].map(words => getComputedStyle("
+            "  $$('section > h3, td').find(e => e.innerText == words)).backgroundColor)"
         )
         self.assertEqual(len({new, plain, changed}), 3)
         cells = page.evaluate(
@@ -712,19 +713,175 @@ class SideBySideTest(SketchCase):
 
 class PlaceTest(SketchCase):
     def test_a_drawing_given_again_takes_the_place_of_the_first(self):
-        self.draw("mindmap\n  Prices\n", "--part", "Report")
-        self.draw("mindmap\n  Draft\n", "--part", "Orders")
-        result = self.draw("mindmap\n  Dates\n", "--part", "Report")
+        self.draw("mindmap\n  Prices\n", "--section", "2", "Report")
+        self.draw("mindmap\n  Draft\n", "--section", "1", "Orders")
+        result = self.draw("mindmap\n  Dates\n", "--section", "2", "Report on time")
 
         words = self.labels(self.open(result.stdout.strip())).split()
-        self.assertEqual(words, ["Report", "Dates", "Orders", "Draft"])
+        self.assertEqual(words, ["1", "Orders", "Draft", "2", "Report", "on", "time", "Dates"])
+
+
+STORY = """\
+## Money
+1 Discount before tax
+2 🤖 Rounded to the cent
+## Delivery
+3 Shipped from Lyon
+"""
+TALL = "flowchart TB\n  A --> B --> C --> D --> E --> F --> G --> H --> I --> J\n"
+
+
+class StoryTest(SketchCase):
+    """The story at the top of the page: a line per decision, under its headings, above the sections."""
+
+    def story(self, page):
+        return page.evaluate("$('.story').innerText").splitlines()
+
+    def titles(self, page):
+        """The headings and section titles below the story, from top to bottom."""
+        return page.evaluate("$$('h2, h3').filter(h => !h.closest('.story')).map(h => h.innerText)")
+
+    def test_shows_its_headings_and_lines_above_the_sections(self):
+        self.draw(ORDERS, "--section", "1", "Discount")
+        result = self.draw(STORY, "--story")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = self.open(result.stdout.strip())
+        self.assertEqual(
+            self.story(page),
+            ["Money", "1 Discount before tax", "2 🤖 Rounded to the cent", "Delivery", "3 Shipped from Lyon"],
+        )
+        self.assertLess(
+            page.evaluate("$('.story').getBoundingClientRect().bottom"),
+            page.evaluate("$('section').getBoundingClientRect().top"),
+        )
+
+    def test_a_line_takes_the_owner_to_the_section_of_its_number(self):
+        for number, title in enumerate(["Discount", "Rounding", "Lyon"], 1):
+            self.draw(TALL, "--section", str(number), title)
+        page = self.open(self.draw(STORY, "--story").stdout.strip())
+
+        page.evaluate("$$('.story a').find(a => a.innerText.startsWith('2 ')).click()")
+
+        self.assertGreater(page.evaluate("scrollY"), 0)
+        self.assertAlmostEqual(page.evaluate("$(location.hash).getBoundingClientRect().top"), 0, delta=2)
+        self.assertEqual(page.evaluate("$(location.hash + ' h3').innerText"), "2 Rounding")
+
+    def test_sections_follow_in_number_order_under_the_heading_of_their_line(self):
+        self.draw("## Delivery\n3 Shipped from Lyon\n## Money\n2 Rounded to the cent\n1 Discount before tax\n", "--story")
+        for number, title in [(3, "Lyon"), (1, "Discount"), (2, "Rounding")]:
+            result = self.draw(FLOW, "--section", str(number), title)
+
+        page = self.open(result.stdout.strip())
+        self.assertEqual(self.titles(page), ["Delivery", "3 Lyon", "Money", "1 Discount", "2 Rounding"])
+
+    def test_a_line_with_no_section_and_a_section_with_no_line_are_both_shown(self):
+        self.draw(FLOW, "--section", "5", "Late fees")
+        self.draw(FLOW, "--section", "1", "Discount")
+        result = self.draw(STORY, "--story")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = self.open(result.stdout.strip())
+        self.assertIn("3 Shipped from Lyon", self.story(page))
+        self.assertEqual(page.evaluate("$$('.story a').map(a => a.innerText)"), ["1 Discount before tax"])
+        self.assertEqual(self.titles(page), ["Money", "1 Discount", "5 Late fees"])
+
+    def test_a_story_drawn_again_replaces_the_one_shown(self):
+        page = self.open(self.draw(STORY, "--story").stdout.strip())
+
+        self.draw("1 Discount after tax\n", "--story")
+
+        self.shows(page, "Discount after tax")
+        self.assertEqual(self.story(page), ["1 Discount after tax"])
+
+    def test_a_line_that_is_neither_a_heading_nor_a_decision_is_an_error(self):
+        for line in ["Discount before tax", "#Money", "1.2 Rounded", "0 Nothing"]:
+            with self.subTest(line):
+                self.refused(f"## Money\n1 Discount\n{line}\n", f'"{line}"', "--story")
+
+    def test_a_number_given_twice_is_an_error(self):
+        self.refused("1 Discount\n## Money\n1 Rounded\n", "1 twice", "--story")
+
+    def test_a_heading_given_twice_is_an_error(self):
+        self.refused("## Money\n1 Discount\n## Delivery\n3 Lyon\n## Money\n2 Rounded\n", "Money twice", "--story")
+
+    def test_no_story_is_an_error(self):
+        self.refused("\n  \n", "no story", "--story")
+
+
+class SectionsSideBySideTest(SketchCase):
+    """The sections under one heading, in windows of several widths."""
+
+    def setUp(self):
+        super().setUp()
+        self.draw(STORY, "--story")
+        for number, title in enumerate(["Discount", "Rounding", "Lyon"], 1):
+            result = self.draw(FLOW, "--section", str(number), title)
+        self.page = self.open(result.stdout.strip())
+
+    def boxes(self, width):
+        self.page.send(
+            "Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False
+        )
+        return self.page.evaluate(
+            "$$('section').map(s => { var r = s.getBoundingClientRect();"
+            "  return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width}; })"
+        )
+
+    def test_sit_side_by_side_in_a_wide_window_each_at_least_34em_wide(self):
+        discount, rounding, lyon = self.boxes(1600)
+
+        self.assertEqual(discount["top"], rounding["top"])
+        self.assertLess(discount["right"], rounding["left"])
+        for box in discount, rounding:
+            self.assertGreaterEqual(box["width"], 34 * 16)
+        # Lyon is under another heading.
+        self.assertGreater(lyon["top"], rounding["bottom"])
+
+    def test_stack_in_a_window_narrower_than_two_of_them(self):
+        discount, rounding, _ = self.boxes(1000)
+
+        self.assertGreaterEqual(rounding["top"], discount["bottom"])
+        self.assertAlmostEqual(discount["left"], rounding["left"], delta=1)
+
+
+class RetiredTest(SketchCase):
+    """A section removed takes its number with it: no other decision may have it."""
+
+    def setUp(self):
+        super().setUp()
+        self.draw(ORDERS)
+        self.draw(FLOW, "--section", "2", "Report")
+        self.sketch("remove", str(self.folder), "--section", "2")
+
+    def test_a_section_under_a_retired_number_is_an_error_and_the_page_stays(self):
+        result = self.draw(FLOW, "--section", "2", "Prices")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 is retired", result.stderr)
+        words = self.labels(self.open(self.folder / "sketch.html"))
+        self.assertIn("Durand", words)
+        self.assertNotIn("Prices", words)
+
+    def test_a_story_line_under_a_retired_number_is_an_error(self):
+        result = self.draw("1 Orders by mail\n2 Prices weekly\n", "--story")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 is retired", result.stderr)
+        self.assertNotIn("Prices", self.labels(self.open(self.folder / "sketch.html")))
+
+    def test_a_section_number_is_a_number(self):
+        result = self.draw(FLOW, "--section", "two", "Prices")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"two"', result.stderr)
 
 
 class OpenPageTest(SketchCase):
     """What happens on a page the owner already has open."""
 
     def top(self, page, name):
-        """How far down the window the Big picture's part `name` is."""
+        """How far down the window the section `name` is."""
         return page.evaluate(
             "[...document.querySelectorAll('section')]"
             f"  .find(s => s.innerText.includes({name!r})).getBoundingClientRect().top"
@@ -733,7 +890,7 @@ class OpenPageTest(SketchCase):
     def test_shows_a_new_drawing_by_itself(self):
         page = self.drawn(FLOW)
 
-        self.draw("mindmap\n  Tomorrow\n", "--part", "Report")
+        self.draw("mindmap\n  Tomorrow\n", "--section", "2", "Report")
 
         self.shows(page, "Tomorrow")
         self.assertIn("Kept", self.labels(page))
@@ -747,19 +904,18 @@ class OpenPageTest(SketchCase):
         self.assertNotIn("Kept", self.labels(page))
 
     def test_keeps_the_place_the_owner_scrolled_to(self):
-        tall = "flowchart TB\n  A --> B --> C --> D --> E --> F --> G --> H --> I --> J\n"
-        for part in ["Orders", "Report", "Prices"]:
-            page = self.draw(tall, "--part", part).stdout.strip()
+        for number, title in enumerate(["Orders", "Report", "Prices"], 1):
+            page = self.draw(TALL, "--section", str(number), title).stdout.strip()
         page = self.open(page)
-        # The owner reads Report, the part above off the window.
+        # The owner reads Report, the section above off the window.
         page.evaluate("scrollTo(0, document.querySelectorAll('section')[1].offsetTop + 50)")
         self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
-        self.draw(f"{tall}  J --> K --> L --> Taller\n", "--part", "Orders")
+        self.draw(f"{TALL}  J --> K --> L --> Taller\n", "--section", "1", "Orders")
         self.shows(page, "Taller")
         self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
-        self.draw(f"{tall}  J --> Last\n", "--part", "Report")
+        self.draw(f"{TALL}  J --> Last\n", "--section", "2", "Report")
         self.shows(page, "Last")
         self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
@@ -861,7 +1017,7 @@ class EnlargeTest(SketchCase):
     def test_closes_when_the_drawing_leaves_the_page(self):
         self.click_on("Kept")
 
-        self.sketch("remove", str(self.folder), "--part", "Orders")
+        self.sketch("remove", str(self.folder), "--section", "1")
 
         self.page.evaluate(
             "new Promise(resolve => setInterval(() => { if (!$('.enlarged')) resolve(); }, 50))"
@@ -869,56 +1025,112 @@ class EnlargeTest(SketchCase):
 
 
 class RemoveTest(SketchCase):
-    """What `sketch remove` takes off the page: a part of the Big picture."""
+    """What `sketch remove` takes off the page: a section, or the story."""
 
     def setUp(self):
         super().setUp()
-        self.draw("mindmap\n  Prices\n", "--part", "Report")
-        self.page = self.draw("mindmap\n  Dropped\n", "--part", "Alerts").stdout.strip()
+        self.draw("mindmap\n  Prices\n", "--section", "2", "Report")
+        self.draw("2 Prices are weekly\n3 Alerts by mail\n", "--story")
+        self.page = self.draw("mindmap\n  Dropped\n", "--section", "3", "Alerts").stdout.strip()
 
     def words(self):
         return self.labels(self.open(self.page)).split()
 
-    def test_a_part_of_the_big_picture_that_no_longer_holds(self):
-        self.sketch("remove", str(self.folder), "--part", "Alerts")
+    def test_a_section_that_no_longer_holds(self):
+        self.sketch("remove", str(self.folder), "--section", "3")
 
-        self.assertEqual(self.words(), ["Report", "Prices"])
+        self.assertNotIn("Dropped", self.words())
+        self.assertIn("Prices", self.words())
 
-    def test_a_part_that_is_not_there_is_an_error_and_the_page_stays(self):
-        result = self.sketch("remove", str(self.folder), "--part", "Orders")
+    def test_the_story(self):
+        result = self.sketch("remove", str(self.folder), "--story")
 
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("no part Orders", result.stderr)
-        self.assertIn("Dropped", self.words())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.words(), ["2", "Report", "Prices", "3", "Alerts", "Dropped"])
+
+    def test_a_section_or_a_story_that_is_not_there_is_an_error_and_the_page_stays(self):
+        self.sketch("remove", str(self.folder), "--story")
+        for target, why in [(["--section", "1"], "no section 1"), (["--story"], "no story")]:
+            with self.subTest(why):
+                result = self.sketch("remove", str(self.folder), *target)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(why, result.stderr)
+                self.assertIn("Dropped", self.words())
 
     def test_taking_off_nothing_is_an_error(self):
         result = self.sketch("remove", str(self.folder))
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--part", result.stderr)
+        self.assertIn("--section", result.stderr)
         self.assertIn("Dropped", self.words())
 
 
-class RoundTest(SketchCase):
-    def changed(self, page):
-        """The names the owner sees highlighted."""
-        return page.evaluate(
-            "[...document.querySelectorAll('h2')]"
-            "  .filter(h => getComputedStyle(h).backgroundColor != 'rgba(0, 0, 0, 0)')"
-            "  .map(h => h.innerText)"
-        )
+class MarksTest(SketchCase):
+    """Yellow on what the last answers changed, blue on what the questions asked now are about."""
 
-    def test_the_parts_drawn_since_the_round_started_are_marked_as_changed(self):
+    # The story lines and section titles the owner sees marked in `colour`: yellow behind the words, or a
+    # blue bar on the left.
+    MARKED = """(colour => {
+        var hue = c => { var [r, g, b] = c.match(/[\\d.]+/g).map(Number);
+          return b > r && b > g ? 'blue' : r > b && g > b ? 'yellow' : 'none'; };
+        return $$('section, .story .line').filter(e => {
+          var title = e.matches('section') ? $('h3', e) : e, style = getComputedStyle(e);
+          return colour == 'yellow' ? hue(getComputedStyle(title).backgroundColor) == 'yellow'
+            : style.borderLeftStyle != 'none' && hue(style.borderLeftColor) == 'blue';
+        }).map(e => (e.matches('section') ? $('h3', e) : e).innerText);
+    })"""
+
+    def setUp(self):
+        super().setUp()
         self.sketch("round", str(self.folder))
-        for part in ["Orders", "Report", "Prices"]:
-            self.draw(FLOW, "--part", part)
+        for number, title in enumerate(["Orders", "Report", "Prices"], 1):
+            self.draw(FLOW, "--section", str(number), title)
+        self.page = self.draw("1 Orders by mail\n2 Report weekly\n3 Prices in euros\n", "--story").stdout.strip()
         self.sketch("round", str(self.folder))
-        result = self.draw(FLOW, "--part", "Report")
 
-        page = self.open(result.stdout.strip())
+    def marked(self, colour):
+        return self.open(self.page).evaluate(f"{self.MARKED}({colour!r})")
 
-        self.assertEqual(self.changed(page), ["Report"])
-        self.assertIn("Prices", self.labels(page))
+    def test_a_section_drawn_since_the_round_started_and_its_line_are_yellow_until_the_next_round(self):
+        self.draw(FLOW, "--section", "2", "Report")
+
+        self.assertEqual(self.marked("yellow"), ["2 Report weekly", "2 Report"])
+        self.assertEqual(self.marked("blue"), [])
+
+        self.sketch("round", str(self.folder))
+        self.assertEqual(self.marked("yellow"), [])
+
+    def test_a_section_asked_about_and_its_line_are_blue_with_the_questions_until_the_next_round(self):
+        result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7", "Q8")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.marked("blue"), ["3 Prices in euros Q7 Q8", "3 Prices Q7 Q8"])
+
+        self.sketch("round", str(self.folder))
+        self.assertEqual(self.marked("blue"), [])
+        self.assertNotIn("Q7", self.labels(self.open(self.page)))
+
+    def test_a_section_drawn_again_keeps_the_questions_of_the_round(self):
+        self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
+        self.draw(FLOW, "--section", "3", "Prices")
+        self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q9", "Q7")
+
+        self.assertEqual(self.marked("blue"), ["3 Prices in euros Q7 Q9", "3 Prices Q7 Q9"])
+
+    def test_a_question_is_a_q_and_its_number(self):
+        result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "seven")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"seven"', result.stderr)
+        self.assertEqual(self.marked("blue"), [])
+
+    def test_only_a_section_is_asked_about(self):
+        result = self.draw("3 Prices in euros\n", "--story", "--asking", "Q7")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--asking", result.stderr)
+        self.assertEqual(self.marked("blue"), [])
 
 
 class OpeningTest(SketchCase):
@@ -936,8 +1148,9 @@ class OpeningTest(SketchCase):
 
         self.sketch("round", str(self.folder), env=self.env)
         first = self.draw(FLOW, env=self.env)
-        self.draw(FLOW, "--part", "Report", env=self.env)
-        self.sketch("remove", str(self.folder), "--part", "Report", env=self.env)
+        self.draw(FLOW, "--section", "2", "Report", env=self.env)
+        self.draw("2 Reports are weekly\n", "--story", env=self.env)
+        self.sketch("remove", str(self.folder), "--section", "2", env=self.env)
 
         self.assertEqual(opened.read_text(), first.stdout)
 
@@ -946,13 +1159,12 @@ class OpeningTest(SketchCase):
         program(self.bin / "xdg-open", f'echo "$@" >> {opened}')
 
         with ThreadPoolExecutor() as pool:
-            part = pool.submit(self.draw, "mindmap\n  Red\n", "--part", "Orders", env=self.env)
-            pool.submit(self.draw, "mindmap\n  Blue\n", "--part", "Report", env=self.env)
+            first = pool.submit(self.draw, "mindmap\n  Red\n", "--section", "1", "Orders", env=self.env)
+            pool.submit(self.draw, "mindmap\n  Blue\n", "--section", "2", "Report", env=self.env)
 
-        self.assertEqual(opened.read_text(), part.result().stdout)
-        words = self.labels(self.open(part.result().stdout.strip())).split()
-        # Whichever was quicker is on top.
-        self.assertCountEqual(words, ["Report", "Blue", "Orders", "Red"])
+        self.assertEqual(opened.read_text(), first.result().stdout)
+        words = self.labels(self.open(first.result().stdout.strip())).split()
+        self.assertEqual(words, ["1", "Orders", "Red", "2", "Report", "Blue"])
 
     def test_says_when_the_page_cannot_be_opened_and_exits_without_an_error(self):
         program(self.bin / "xdg-open", "exit 3")
@@ -999,13 +1211,13 @@ class DeletionTest(SketchCase):
 
     def test_two_folders_have_two_pages(self):
         one, other = self.folder / "one", self.folder / "other"
-        self.sketch("draw", str(one), "--part", "Orders", input="mindmap\n  Red\n")
-        drawn = self.sketch("draw", str(other), "--part", "Orders", input="mindmap\n  Blue\n")
+        self.sketch("draw", str(one), "--section", "1", "Orders", input="mindmap\n  Red\n")
+        drawn = self.sketch("draw", str(other), "--section", "1", "Orders", input="mindmap\n  Blue\n")
 
         self.sketch("delete", str(one))
 
         words = self.labels(self.open(drawn.stdout.strip())).split()
-        self.assertEqual(words, ["Orders", "Blue"])
+        self.assertEqual(words, ["1", "Orders", "Blue"])
 
 
 class BrokenTest(SketchCase):
@@ -1061,7 +1273,16 @@ class GoneTest(SketchCase):
     """What the page no longer has: Sketches, screens, maps and the hand-drawn look."""
 
     def test_a_sketch_is_refused_and_the_page_stays(self):
-        self.refused("table\n  Client | Amount\n  Martin | 310 €\n", "Sketches are gone", "--sketch", "Q4")
+        result = self.refused("table\n  Client | Amount\n  Martin | 310 €\n", "Sketches are gone", "--sketch", "Q4")
+
+        self.assertIn("--section", result.stderr)
+
+    def test_a_part_is_refused(self):
+        result = self.draw(FLOW, "--part", "Orders")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--section", result.stderr)
+        self.assertFalse((self.folder / "sketch.html").exists())
 
     def test_screens_popups_and_maps_are_no_kinds_of_drawing(self):
         for kind, text in {

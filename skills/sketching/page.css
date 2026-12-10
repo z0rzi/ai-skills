@@ -1,14 +1,30 @@
 
 /* The page of `sketch`, over explain-me's base styles. */
-main { max-width: none; padding: 8px 24px }
-section { padding: 16px 0 }
+main { max-width: none; padding: 8px 24px; --yellow: #eab308 }
+/* The story: a line per decision, under its headings. */
+.story { padding: 8px 0 }
+.story h2 { margin: 16px 0 4px; padding: 0; border: 0; font-size: 1.15rem }
+.story .line { width: fit-content; padding: 1px 8px }
+.story a { color: inherit; text-decoration: none }
+.story a:hover { text-decoration: underline }
+.number { margin-right: .3em; color: var(--muted) }
+/* The sections under one heading, side by side while each has room for a line of code. */
+.heading > h2 { margin: 32px 0 0 }
+/* The sections whose line is under no heading, or that have none, after a heading: apart from its sections. */
+.heading:not(:has(> h2)):not(.story + *, :first-child) { margin-top: 32px; border-top: 1px solid var(--line) }
+.sections { display: flex; flex-wrap: wrap; gap: 0 32px; align-items: start }
+section { flex: 1 1 34em; min-width: 0; padding: 16px 0 }
 /* When something above what the owner looks at changes size, the browser holds it still. It can only
    hold what stays on the page: a section, not the drawings in it. */
 section > * { overflow-anchor: none }
-h2 { margin: 0 0 12px; padding: 0; border: 0 }
+section > h3 { margin: 0 0 12px }
 /* What the last answers changed, as if gone over with a highlighter. */
-.changed h2 { width: fit-content; padding: 0 8px; background: color-mix(in srgb, var(--c2) 35%, transparent) }
-.changed figure.fig { border-color: var(--c2) }
+.changed > h3, .line.changed { width: fit-content; padding: 0 8px; background: color-mix(in srgb, var(--yellow) 40%, transparent) }
+.changed figure.fig { border-color: var(--yellow) }
+/* What the questions asked now are about, with their numbers. */
+section.asking { padding-left: 12px }
+.asking { border-left: 4px solid var(--c1) }
+.questions { margin-left: 8px; padding: 0 6px; border-radius: 6px; background: var(--c1); color: var(--bg); font-size: .85em; font-weight: 700 }
 .drawings { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 24px; align-items: start }
 figure.fig { margin: 0; border: 2px solid var(--muted) }
 figcaption { font-weight: 600; margin-bottom: 12px }
