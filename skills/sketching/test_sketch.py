@@ -99,6 +99,10 @@ class SketchCase(unittest.TestCase):
             "  .map(e => e.innerText ?? e.textContent)"
         )
 
+    def in_frame(self, page, expression):
+        """The value of `expression` in the first drawing written by hand, where `document` is its own."""
+        return page.evaluate(f"$('iframe').contentWindow.eval({expression!r})")
+
     def three_tall_sections(self):
         """The page, open on three tall sections: Orders, Report and Prices."""
         for number, title in enumerate(["Orders", "Report", "Prices"], 1):
@@ -843,10 +847,6 @@ class HandmadeTest(SketchCase):
           </script>
         """)
 
-    def in_frame(self, page, expression):
-        """The value of `expression` in the drawing, where `document` is its own."""
-        return page.evaluate(f"$('iframe').contentWindow.eval({expression!r})")
-
     def test_is_drawn_and_its_script_works(self):
         page = self.drawn(self.STEPS)
         self.assertIn("3 chairs left", self.in_frame(page, "document.body.innerText"))
@@ -954,6 +954,116 @@ class HandmadeTest(SketchCase):
         page = self.drawn("? html\n  <p>Hello</p>\n")
 
         self.assertEqual(len(self.dashed(page)), 1)
+
+
+class MockupTest(SketchCase):
+    """A mockup written by hand, in three levels: decided as drawn, `filler` and `open`."""
+
+    MOCKUP = textwrap.dedent("""\
+        html
+          <style> .card { background: rgb(37, 99, 235); color: rgb(250, 204, 21) } </style>
+          <h3 id="decided" style="color: rgb(219, 39, 119)">Your order</h3>
+          <div id="filler" class="card filler" style="padding: 12px">Lorem ipsum
+            <button style="background: rgb(22, 163, 74); color: rgb(255, 0, 0)">Buy</button></div>
+          <p><button id="open" class="card open">Pay later</button></p>
+        """)
+
+    # From a picture of the page: the colours seen in each element of the drawing named, the most seen first.
+    COLOURS_IN = """(async (picture, ids) => {
+        var image = new Image();
+        image.src = 'data:image/png;base64,' + picture;
+        await image.decode();
+        var canvas = document.createElement('canvas'), pen = canvas.getContext('2d');
+        [canvas.width, canvas.height] = [image.width, image.height];
+        pen.drawImage(image, 0, 0);
+        var frame = $('iframe').getBoundingClientRect();
+        return ids.map(id => {
+            var r = $('iframe').contentDocument.getElementById(id).getBoundingClientRect(), seen = {};
+            var pixels = pen.getImageData(frame.x + r.x, frame.y + r.y, r.width, r.height).data;
+            for (var i = 0; i < pixels.length; i += 4) {
+                var colour = pixels.slice(i, i + 3).join();
+                seen[colour] = (seen[colour] || 0) + 1;
+            }
+            return Object.keys(seen).sort((a, b) => seen[b] - seen[a]).map(c => c.split(',').map(Number));
+        });
+    })"""
+
+    def colours(self, page, *ids):
+        """The colours the owner sees in each element of the drawing named by `ids`."""
+        picture = page.send("Page.captureScreenshot")["data"]
+        return page.evaluate(f"{self.COLOURS_IN}({picture!r}, {list(ids)!r})")
+
+    def test_a_filler_is_grey_with_a_dashed_outline_and_what_is_decided_is_as_drawn(self):
+        page = self.drawn(self.MOCKUP)
+
+        filler, decided = self.colours(page, "filler", "decided")
+
+        self.assertEqual(
+            self.in_frame(page, "getComputedStyle(document.getElementById('filler')).outlineStyle"), "dashed"
+        )
+        self.assertGreater(len(filler), 1)
+        for colour in filler:
+            self.assertLessEqual(max(colour) - min(colour), 4, colour)
+        self.assertIn([219, 39, 119], decided)
+
+    def test_what_is_open_shows_the_question_mark_in_the_colour_of_a_hole_in_code(self):
+        page = self.drawn(f"===\n{self.MOCKUP}===\ncode\n  wait = [❓ 3 · 7 days]\n")
+
+        marker, outline, background = self.in_frame(
+            page,
+            "(() => { var open = document.getElementById('open');"
+            "  return [getComputedStyle(open, '::before').content,"
+            "    [getComputedStyle(open).outlineStyle, getComputedStyle(open).outlineColor],"
+            "    getComputedStyle(open).backgroundColor]; })()",
+        )
+        hole = page.evaluate("(s => [s.borderStyle, s.borderColor, s.backgroundColor])(getComputedStyle($('.hole')))")
+
+        self.assertIn("❓", marker)
+        self.assertEqual(outline, hole[:2])
+        self.assertEqual(background, hole[2])
+
+    @staticmethod
+    def light(rgb):
+        """The relative luminance of a colour, plus the flare of the contrast ratio."""
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (v / 255 for v in rgb)]
+        return sum(c * w for c, w in zip(linear, [0.2126, 0.7152, 0.0722])) + 0.05
+
+    def test_filler_and_what_is_open_read_in_both_themes(self):
+        page = self.drawn(self.MOCKUP)
+        behind = {}
+        for theme in ["light", "dark"]:
+            page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+            self.in_frame(
+                page,
+                "new Promise(resolve => setInterval(() => {"
+                f"  if (matchMedia('(prefers-color-scheme: {theme})').matches) resolve(); }}, 50))",
+            )
+            texts = self.in_frame(
+                page,
+                "['filler', 'open'].map(id => getComputedStyle(document.getElementById(id)).color"
+                "  .match(/\\d+/g).map(Number))",
+            )
+            # The colour seen most in each is the one behind its words.
+            behind[theme] = [colours[0] for colours in self.colours(page, "filler", "open")]
+            for name, text, back in zip(["filler", "open"], texts, behind[theme]):
+                with self.subTest(theme=theme, name=name):
+                    a, b = self.light(text), self.light(back)
+                    self.assertGreater(max(a, b) / min(a, b), 4.5)
+        self.assertNotEqual(behind["light"], behind["dark"])
+
+    def test_the_levels_do_not_reach_the_other_drawings(self):
+        flow = "flowchart LR\n  A[Kept]:::filler --> B[Paid]:::open\n"
+        looks = (
+            "$$('.drawings svg *').map(e => { var s = getComputedStyle(e);"
+            "  return [s.color, s.fill, s.filter, s.outlineStyle, getComputedStyle(e, '::before').content]; })"
+        )
+        alone = self.drawn(flow)
+        self.assertEqual(alone.evaluate("$$('.drawings svg .filler, .drawings svg .open').length"), 2)
+
+        page = self.drawn(f"===\n{flow}===\n{self.MOCKUP}")
+
+        self.assertEqual(page.evaluate(looks), alone.evaluate(looks))
+        self.assertEqual(self.dashed(page), [])
 
 
 class SideBySideTest(SketchCase):

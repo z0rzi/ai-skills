@@ -3,10 +3,20 @@
 // How long a script has to fail after the drawing is loaded, in its first frames for example.
 var SETTLING_MS = 100;
 
+// The levels of a mockup, over the drawer's own styles. What is decided is as drawn. What is only there to fill
+// it is grey, its colours gone, with a dashed outline. What is open is a hole, as in code (page.css), with its ❓
+// in front. The outlines are drawn inside, where the frame does not cut them.
+var MOCKUP_LEVELS = `
+  .filler { outline: 2px dashed var(--muted) !important; outline-offset: -2px !important; filter: grayscale(1) !important;
+    background: color-mix(in srgb, var(--muted) 14%, var(--card)) !important; color: var(--muted) !important }
+  .open { outline: 1.5px dashed var(--c2) !important; outline-offset: -1.5px !important;
+    background: color-mix(in srgb, var(--c2) 15%, transparent) !important; color: var(--fg) !important }
+  .open::before { content: "❓"; margin-right: .3em }`;
+
 // What the frame has before the drawing. Without the `base`, a link to `#` would open the whole page in it.
 function frameHead() {
   return `<!DOCTYPE html><meta charset="utf-8"><base href="about:srcdoc">
-    <style>${$('#base').textContent} html { overflow: hidden } body { display: flow-root; background: none }</style>
+    <style>${$('#base').textContent} html { overflow: hidden } body { display: flow-root; background: none } ${MOCKUP_LEVELS}</style>
     <script>
       addEventListener('error', function (e) {
         frameElement.wrong.push(e.message || 'not loaded: ' + e.target.outerHTML);

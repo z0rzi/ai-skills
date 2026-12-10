@@ -407,7 +407,9 @@ drawings:
   A drawing that fits no other kind is written by hand, which is slower: `html`, then HTML
   with its own styles and scripts, which do not reach the other drawings. The colours of the
   page are var(--c1) to var(--c6), var(--fg) and var(--muted). The drawing is as tall as
-  what is in it: no height in vh.
+  what is in it: no height in vh. In a mockup, class `filler` greys what is only there to
+  fill it, and class `open` marks what is still open with ❓, as a hole (an input or an
+  image shows no ❓: put it in an element of class `open`); the rest is decided.
 
   === A flow
   flowchart LR
