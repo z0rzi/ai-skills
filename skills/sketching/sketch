@@ -31,7 +31,7 @@ MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 OPENING_SECONDS = 3
 
 # What the page runs, in this order.
-SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
+SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handmade.js", "enlarge.js", "place.js", "pill.js", "page.js"]
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
@@ -109,7 +109,8 @@ class Page:
     Its content is the Big picture: its `story`, its `sections` in number order, and the numbers
     `retired` with the sections removed. The story is a list of headings, each with its lines; the
     first has no heading when lines come before any. A section is `changed` when it was drawn since
-    the round started, and `asking` holds the questions of the round it serves.
+    the round started, `asking` holds the questions of the round it serves, and it is `redrawing` from
+    `sketch redrawing` until it is drawn again.
     """
 
     CONTENT = "content = "
@@ -333,6 +334,17 @@ def command_remove(args):
         content["retired"].append(gone)
 
 
+def command_redrawing(args):
+    numbers = [number(words) for words in args.numbers]
+    with Page(args.folder).edit() as content:
+        sections = {section["number"]: section for section in content["sections"]}
+        for marked in numbers:
+            if marked not in sections:
+                raise Refused(f"no section {marked} on the page")
+        for marked in numbers:
+            sections[marked]["redrawing"] = True
+
+
 def command_round(args):
     with Page(args.folder).edit() as content:
         for section in content["sections"]:
@@ -347,7 +359,8 @@ def command_delete(args):
 HELP_ABOUT = """\
 Puts the Big picture of a grilling on a page on this machine, in the user's light or dark
 theme: a story at the top, a line per decision, then a numbered section per decision,
-with its drawings. The page opens by itself at the first drawing, and follows the next ones.
+with its drawings. The page opens by itself at the first drawing, and follows the next ones
+without moving: a pill says which sections were redrawn.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.
@@ -506,6 +519,12 @@ Takes a section or the story off the page. The number of a section removed is re
   sketch remove /tmp/session --story
 """
 
+HELP_REDRAWING = """\
+Marks sections as being redrawn: each shows so over its last drawing until it is drawn again.
+
+  sketch redrawing /tmp/session 3 4
+"""
+
 HELP_ROUND = """\
 Starts a new round: from now on, the sections that get drawn are marked as changed, and
 the marks of the last round leave, those of the questions asked too.
@@ -547,6 +566,8 @@ def main():
     target = remove.add_mutually_exclusive_group(required=True)
     target.add_argument("--section", metavar="<N>", help="section N, whose number is retired")
     target.add_argument("--story", action="store_true", help="the story")
+    redrawing = command("redrawing", command_redrawing, "mark sections as being redrawn", HELP_REDRAWING)
+    redrawing.add_argument("numbers", nargs="+", metavar="<N>", help="the number of a section")
     command("round", command_round, "start a new round", HELP_ROUND)
     command("delete", command_delete, "delete the page", HELP_DELETE)
     args = parser.parse_args()

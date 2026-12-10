@@ -49,4 +49,5 @@ function fit(box, frame) {
   root.style.zoom = root.clientWidth / root.scrollWidth;
   frame.style.height = root.scrollHeight + 'px';
   box.style.minHeight = room;
+  keepPlace();
 }

@@ -99,6 +99,19 @@ class SketchCase(unittest.TestCase):
             "  .map(e => e.innerText ?? e.textContent)"
         )
 
+    def three_tall_sections(self):
+        """The page, open on three tall sections: Orders, Report and Prices."""
+        for number, title in enumerate(["Orders", "Report", "Prices"], 1):
+            page = self.draw(TALL, "--section", str(number), title).stdout.strip()
+        return self.open(page)
+
+    def top(self, page, name):
+        """How far down the window the section `name` is, as the owner sees it at the next frame."""
+        return page.evaluate(
+            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve("
+            f"  {SECTION}({name!r}).getBoundingClientRect().top))))"
+        )
+
     def refused(self, text, why, *place):
         """The command says `why` it does not draw `text` where `place` says, and the page stays as it was."""
         before = self.draw(ORDERS)
@@ -991,6 +1004,8 @@ STORY = """\
 3 Shipped from Lyon
 """
 TALL = "flowchart TB\n  A --> B --> C --> D --> E --> F --> G --> H --> I --> J\n"
+# The section whose words hold a name, on the page.
+SECTION = "(name => $$('section').find(s => s.innerText.includes(name)))"
 
 
 class StoryTest(SketchCase):
@@ -1142,12 +1157,51 @@ class RetiredTest(SketchCase):
 class OpenPageTest(SketchCase):
     """What happens on a page the owner already has open."""
 
-    def top(self, page, name):
-        """How far down the window the section `name` is."""
-        return page.evaluate(
-            "[...document.querySelectorAll('section')]"
-            f"  .find(s => s.innerText.includes({name!r})).getBoundingClientRect().top"
-        )
+    def scroll_to(self, page, name, top):
+        """Scrolls until the section `name` is `top` pixels down the window."""
+        page.evaluate(f"scrollBy(0, {SECTION}({name!r}).getBoundingClientRect().top - {top})")
+        self.assertAlmostEqual(self.top(page, name), top, delta=2)
+
+    def test_what_is_on_screen_stays_when_a_section_partly_on_screen_above_is_redrawn(self):
+        page = self.three_tall_sections()
+        # The owner reads the top of Report, with the end of Orders above it.
+        self.scroll_to(page, "Report", 150)
+
+        self.draw(f"{TALL}  J --> K --> L --> Taller\n", "--section", "1", "Orders")
+        self.shows(page, "Taller")
+
+        self.assertAlmostEqual(self.top(page, "Report"), 150, delta=2)
+
+    def test_what_is_on_screen_stays_when_a_section_under_a_heading_on_screen_is_redrawn(self):
+        self.draw("## Shop\n1 Orders by mail\n2 Report weekly\n3 Prices in euros\n", "--story")
+        self.draw(FLOW, "--section", "1", "Orders")
+        self.draw(FLOW, "--section", "2", "Report")
+        # Below, a page long enough to scroll.
+        page = self.open(self.draw(TALL, "--section", "3", "Prices").stdout.strip())
+        page.send("Emulation.setDeviceMetricsOverride", width=1000, height=800, deviceScaleFactor=1, mobile=False)
+        # The owner reads Report, with the heading and Orders above it on screen.
+        page.evaluate("scrollTo(0, $('.heading > h2').getBoundingClientRect().top + scrollY - 10)")
+        report = self.top(page, "Report")
+
+        self.draw(f"{TALL}  J --> Taller\n", "--section", "1", "Orders")
+        self.shows(page, "Taller")
+
+        self.assertAlmostEqual(self.top(page, "Report"), report, delta=2)
+
+    def test_what_is_on_screen_stays_when_a_section_beside_another_is_redrawn(self):
+        self.draw("## Shop\n1 Orders\n2 Report\n3 Prices\n4 Stock\n## Later\n5 Returns\n", "--story")
+        for number, title in enumerate(["Orders", "Report", "Prices", "Stock"], 1):
+            self.draw(FLOW, "--section", str(number), title)
+        # Below, a page long enough to scroll.
+        page = self.open(self.draw(TALL, "--section", "5", "Returns").stdout.strip())
+        page.send("Emulation.setDeviceMetricsOverride", width=1600, height=800, deviceScaleFactor=1, mobile=False)
+        # Orders and Report side by side, on screen above Prices and Stock, which the owner reads.
+        self.scroll_to(page, "Stock", 300)
+
+        self.draw(f"{TALL}  J --> Taller\n", "--section", "2", "Report")
+        self.shows(page, "Taller")
+
+        self.assertAlmostEqual(self.top(page, "Stock"), 300, delta=2)
 
     def test_shows_a_new_drawing_by_itself(self):
         page = self.drawn(FLOW)
@@ -1166,9 +1220,7 @@ class OpenPageTest(SketchCase):
         self.assertNotIn("Kept", self.labels(page))
 
     def test_keeps_the_place_the_owner_scrolled_to(self):
-        for number, title in enumerate(["Orders", "Report", "Prices"], 1):
-            page = self.draw(TALL, "--section", str(number), title).stdout.strip()
-        page = self.open(page)
+        page = self.three_tall_sections()
         # The owner reads Report, the section above off the window.
         page.evaluate("scrollTo(0, document.querySelectorAll('section')[1].offsetTop + 50)")
         self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
@@ -1191,6 +1243,96 @@ class OpenPageTest(SketchCase):
         page.evaluate("$('iframe').checked")
 
         self.assertAlmostEqual(page.evaluate("scrollY"), 1000, delta=60)
+
+
+class UpdatePillTest(SketchCase):
+    """The pill that says what was redrawn on a page the owner has open, and takes them there."""
+
+    # The pill, on screen or not.
+    PILL = "$$('button').find(b => b.innerText.startsWith('↻'))"
+
+    def setUp(self):
+        super().setUp()
+        self.page = self.three_tall_sections()
+
+    def pill(self):
+        """What the pill says, or None when there is none on screen."""
+        return self.page.evaluate(f"(pill => pill && pill.checkVisibility() ? pill.innerText : null)({self.PILL})")
+
+    def redraw(self, number, words):
+        """Draws section `number` again, with `words` in it, and waits until the open page shows them."""
+        self.draw(f"{TALL}  J --> {words}\n", "--section", str(number), "Redrawn")
+        self.shows(self.page, words)
+
+    def test_none_on_a_page_just_opened(self):
+        self.assertIsNone(self.pill())
+
+    def test_names_the_section_redrawn_then_every_one_since(self):
+        self.redraw(3, "Taller")
+        self.assertEqual(self.pill(), "↻ section 3 updated")
+
+        self.redraw(1, "Shorter")
+        self.assertEqual(self.pill(), "↻ sections 1, 3 updated")
+
+    def test_a_click_takes_the_owner_to_the_first_one_and_the_pill_leaves(self):
+        self.redraw(3, "Taller")
+        self.redraw(2, "Shorter")
+
+        at = self.page.evaluate(
+            f"(box => ({{x: box.x + box.width / 2, y: box.y + box.height / 2}}))({self.PILL}.getBoundingClientRect())"
+        )
+        for kind in ["mousePressed", "mouseReleased"]:
+            self.page.send("Input.dispatchMouseEvent", type=kind, x=at["x"], y=at["y"], button="left", clickCount=1)
+
+        self.assertAlmostEqual(self.top(self.page, "Shorter"), 0, delta=2)
+        self.assertIsNone(self.pill())
+        self.redraw(1, "Again")
+        self.assertEqual(self.pill(), "↻ section 1 updated")
+
+
+class RedrawingTest(SketchCase):
+    """Sections marked as being redrawn, until each is drawn again."""
+
+    # The words of each section, and whether the owner sees "being redrawn" over its drawings.
+    SECTIONS = """$$('section').map(s => {
+        var drawings = $('.drawings', s).getBoundingClientRect();
+        var over = [...s.querySelectorAll('*')].find(e => e.innerText === 'being redrawn' && e.checkVisibility());
+        var box = over && over.getBoundingClientRect();
+        return [$('h3', s).innerText, box ? box.top >= drawings.top && box.bottom <= drawings.bottom : null];
+    })"""
+
+    def setUp(self):
+        super().setUp()
+        for number, title in [(1, "Orders"), (2, "Report"), (4, "Prices")]:
+            self.draw(FLOW, "--section", str(number), title)
+
+    def sections(self):
+        """The title of each section, and where "being redrawn" is: over its drawings, or nowhere."""
+        return self.open(self.folder / "sketch.html").evaluate(self.SECTIONS)
+
+    def test_shows_the_sections_named_as_being_redrawn_over_their_last_drawing(self):
+        result = self.sketch("redrawing", str(self.folder), "4", "1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sections(), [["1 Orders", True], ["2 Report", None], ["4 Prices", True]])
+        self.assertIn("Kept", self.labels(self.open(self.folder / "sketch.html")))
+
+    def test_a_section_drawn_again_is_no_longer_being_redrawn(self):
+        self.sketch("redrawing", str(self.folder), "4", "1")
+
+        self.draw(ORDERS, "--section", "4", "Prices")
+
+        self.assertEqual(self.sections(), [["1 Orders", True], ["2 Report", None], ["4 Prices", None]])
+
+    def test_a_section_that_is_not_there_is_refused_and_the_page_stays(self):
+        for numbers in [["3"], ["4", "3"], ["four"]]:
+            with self.subTest(numbers):
+                result = self.sketch("redrawing", str(self.folder), *numbers)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(numbers[-1], result.stderr)
+                self.assertEqual(self.sections(), [["1 Orders", None], ["2 Report", None], ["4 Prices", None]])
+
 
 class EnlargeTest(SketchCase):
     """A drawing clicked to see it bigger, as the owner moves and zooms it with the mouse."""
