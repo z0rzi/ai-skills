@@ -31,7 +31,7 @@ MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 OPENING_SECONDS = 3
 
 # What the page runs, in this order.
-SCRIPTS = ["outline.js", "kinds.js", "code.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
+SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
@@ -365,6 +365,10 @@ drawings:
   for a time. Its charts are xychart-beta (bars and lines) and pie. Bars can
   be compared when the y-axis starts at 0, as below.
 
+  `scatter <title>` is drawn by the page: its axes, `x-axis <name>` and `y-axis <name>`,
+  then a point per line, `<label>: <x> <y>`. Points under `series <name>` lines are in
+  several series, a colour each.
+
   `?` in front of a drawing says it is undecided, and `+` that it is new in what exists.
   In a table, they can be in front of a row too. In a Mermaid diagram, `?` can be in
   front of any label: `wait[? Remind]`.
@@ -422,6 +426,15 @@ drawings:
   pie
     "Paid" : 82
     "Late" : 18
+  === Two numbers
+  scatter Orders
+    x-axis Amount (€)
+    y-axis Days late
+    series Paid
+      Durand: 120 0
+      Martin: 310 2
+    series Late
+      Petit: 80 12
   === A table
   table
     Client | Today | ? Tomorrow

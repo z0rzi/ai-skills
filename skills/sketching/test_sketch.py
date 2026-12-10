@@ -505,6 +505,150 @@ class ChartTest(SketchCase):
         self.assertIn("?", box)
 
 
+class ScatterTest(SketchCase):
+    """Scatter charts, drawn by the page."""
+
+    ORDERS = textwrap.dedent("""\
+        scatter Orders
+          x-axis Amount (€)
+          y-axis Days late
+          series Paid
+            Durand: 120 0
+            Martin: 310 2.5
+          series Late
+            Petit: 80 12
+            Roux: 450 9
+        """)
+    GIVEN = {"Durand": (120, 0), "Martin": (310, 2.5), "Petit": (80, 12), "Roux": (450, 9)}
+
+    # Each point: its label, the centre of its dot, and the colour of its dot.
+    POINTS = """$$('.drawings .point').map(p => {
+        var r = $('circle', p).getBoundingClientRect();
+        return [$('text', p).textContent, r.x + r.width / 2, r.y + r.height / 2, getComputedStyle($('circle', p)).fill];
+    })"""
+
+    def points(self, page, count):
+        """The points of the page, once `count` of them are drawn."""
+        page.evaluate(
+            f"new Promise(resolve => setInterval(() => {{ if ($$('.drawings .point').length == {count}) resolve(); }}, 50))"
+        )
+        return page.evaluate(self.POINTS)
+
+    def ticks(self, page, axis):
+        """The numbers along `axis`, each with where it is: its middle across x, or up y."""
+        return page.evaluate(
+            f"$$('.drawings .ticks.{axis} text').map(t => {{ var r = t.getBoundingClientRect();"
+            f"  return [Number(t.textContent), {'r.x + r.width / 2' if axis == 'x' else 'r.y + r.height / 2'}]; }})"
+        )
+
+    def test_every_point_is_where_the_numbers_along_its_axes_say_in_the_colour_of_its_series(self):
+        page = self.drawn(self.ORDERS)
+
+        points = self.points(page, 4)
+
+        self.assertEqual([p[0] for p in points], ["Durand", "Martin", "Petit", "Roux"])
+        for i, axis in [(1, "x"), (2, "y")]:
+            ticks = self.ticks(page, axis)
+            self.assertGreaterEqual(len(ticks), 3)
+            (low, low_at), (high, high_at) = ticks[0], ticks[-1]
+            for point in points:
+                with self.subTest(point=point[0], axis=axis):
+                    value = self.GIVEN[point[0]][i - 1]
+                    self.assertAlmostEqual(point[i], low_at + (value - low) / (high - low) * (high_at - low_at), delta=1)
+        durand, martin, petit, roux = points
+        self.assertLess(petit[2], durand[2])
+        self.assertEqual(durand[3], martin[3])
+        self.assertEqual(petit[3], roux[3])
+        self.assertNotEqual(durand[3], petit[3])
+
+    # Each word of the scatter, with its contrast with the colour of its drawing.
+    CONTRASTS = """$$('.drawings svg text').map(t => {
+        var light = c => c.match(/[\\d.]+/g).slice(0, 3).map(Number).map(c => c / 255)
+            .map(c => c <= .04 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+            .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], .05);
+        var [a, b] = [getComputedStyle(t).fill, getComputedStyle(t.closest('figure')).backgroundColor].map(light);
+        return [t.textContent, Math.max(a, b) / Math.min(a, b)];
+    })"""
+
+    def test_the_axes_carry_their_names_and_every_word_reads_in_both_themes(self):
+        page = self.drawn(self.ORDERS)
+
+        for theme in ["light", "dark"]:
+            page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+            page.evaluate(
+                "new Promise(resolve => setInterval(() => {"
+                f"  if (matchMedia('(prefers-color-scheme: {theme})').matches) resolve(); }}, 50))"
+            )
+            self.points(page, 4)
+            words = page.evaluate(self.CONTRASTS)
+            for word, contrast in words:
+                with self.subTest(theme=theme, word=word):
+                    self.assertGreater(contrast, 4.5)
+            words = [word for word, _ in words]
+            for word in ["Amount (€)", "Days late", "Durand", "Roux"]:
+                self.assertIn(word, words)
+        legend = page.evaluate("$('.drawings .legend').innerText")
+        self.assertEqual(legend.split(), ["Paid", "Late"])
+        # The name of x under the numbers along it, the name of y above the numbers along it.
+        (x_name, x_numbers), (y_name, y_numbers) = page.evaluate(
+            "[['Amount (€)', 'x', 'bottom', 'top'], ['Days late', 'y', 'top', 'bottom']].map(([w, axis, near, far]) =>"
+            "  [$$('.drawings text').find(t => t.textContent == w).getBoundingClientRect()[far],"
+            "   $$('.drawings .ticks.' + axis + ' text').map(t => t.getBoundingClientRect()[near])])"
+        )
+        self.assertGreater(x_name, max(x_numbers))
+        self.assertLess(y_name, min(y_numbers))
+
+    def test_labels_of_points_close_together_cover_neither_each_other_nor_a_dot(self):
+        page = self.drawn(
+            "scatter\n  x-axis Amount\n  y-axis Days\n  Durand: 120 0\n  Bernard: 125 0.3\n"
+            "  Lefebvre: 118 0.6\n  Moreau: 122 0.2\n  Roux: 450 9\n"
+        )
+        self.points(page, 5)
+
+        overlaps = page.evaluate(
+            """(() => {
+            var boxes = s => $$('.drawings .point ' + s).map(e => [e.closest('.point'), e.getBoundingClientRect()]);
+            var labels = boxes('text'), meet = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+            return labels.flatMap(([point, label]) => labels.concat(boxes('circle'))
+                .filter(([other, box]) => other != point && meet(label, box))
+                .map(([other]) => [point.textContent, other.textContent]));
+            })()"""
+        )
+        self.assertEqual(overlaps, [])
+
+    def test_a_point_that_is_not_two_numbers_is_an_error(self):
+        for point in ["Durand: 120", "Durand: 120 two", "Durand: 120 2,5", "Durand 120 2", "Durand: 120 2 4"]:
+            with self.subTest(point):
+                self.refused(
+                    f"scatter\n  x-axis Amount\n  y-axis Days\n  Martin: 310 2\n  {point}\n",
+                    f'"{point}" is not a point "<label>: <x> <y>"',
+                )
+
+    def test_a_scatter_names_its_two_axes(self):
+        for axes, why in {
+            "  x-axis Amount\n": 'names its axes: "x-axis <name>" and "y-axis <name>"',
+            "  x-axis Amount\n  y-axis\n": '"y-axis" has no name',
+        }.items():
+            with self.subTest(axes):
+                self.refused(f"scatter\n{axes}  Martin: 310 2\n", why)
+
+    def test_draws_with_no_network(self):
+        self.draw(FLOW)
+
+        result = self.draw(self.ORDERS, "--section", "2", "Late", env=NO_NETWORK)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.points(self.open(result.stdout.strip()), 4)), 4)
+
+    def test_can_be_undecided(self):
+        page = self.drawn(f"? {self.ORDERS}")
+
+        self.points(page, 4)
+        (box,) = self.dashed(page)
+        self.assertIn("Durand", box)
+        self.assertIn("?", box)
+
+
 class TerminalTest(SketchCase):
     TALK = textwrap.dedent("""\
         terminal Claude
@@ -1485,12 +1629,13 @@ class HelpTest(SketchCase):
         )
         self.assertEqual(
             captions,
-            ["A flow", "A timeline", "A state machine", "A mind map", "A chart", "Shares"]
+            ["A flow", "A timeline", "A state machine", "A mind map", "A chart", "Shares", "Two numbers"]
             + ["A table", "A rule to try", "A terminal", "Pseudo-code", "By hand"],
         )
         self.assertEqual(self.dashed(page)[-1], "❓ 3 · 7 days")
         self.assertEqual(page.evaluate("$$('input[readonly]').map(i => i.value)"), ["108.00 €"])
         self.assertIn("40 left", page.evaluate("$('iframe').contentDocument.body.innerText"))
+        page.evaluate("new Promise(resolve => setInterval(() => { if ($$('.drawings .point').length == 3) resolve(); }, 50))")
 
 
 if __name__ == "__main__":

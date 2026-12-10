@@ -43,7 +43,7 @@ function load() {
 
 // What draws each kind, from its text, the figure it takes the place of, and what gives the number of each
 // of its lines. The other kinds are Mermaid's.
-var KINDS = { code: code, table: table, terminal: terminal, html: html };
+var KINDS = { code: code, table: table, scatter: scatter, terminal: terminal, html: html };
 
 async function drawIn(box, text, before, next) {
   var { mark, words } = readMark(text), kind = words.split(' ', 1)[0];
