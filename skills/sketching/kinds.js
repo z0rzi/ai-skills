@@ -13,26 +13,26 @@ function table(text) {
     var last = linesUnder(line).at(-1), script = last.kind === 'script' && !last.words.includes('|') ? last : null;
     // Its rows are the lines before it.
     if (script) line.under.pop();
-    var part = tableOf(line, function (words) { return { words: words }; }, Boolean(script));
+    var part = tableOf(line, Boolean(script));
     if (script) followRule(part, script);
     return part;
   });
 }
 
-// `readRow` gives the words of a row, and the screen it leads to if it does. In a table `typed` in, each
-// cell is a field, named by its column and its row: "Total Durand", the row being the words of its first cell.
-function tableOf(line, readRow, typed) {
+// In a table `typed` in, each cell is a field, named by its column and its row: "Total Durand", the row
+// being the words of its first cell.
+function tableOf(line, typed) {
   var part = titled('div', line), made = el('table'), [titles, ...rows] = linesUnder(line).map(withoutLines);
   if (titles.text.startsWith('|')) throw new Error('a row of a table starts with "|": ' + titles.text);
   var columns = titles.text.split('|').map(readMark);
   made.append(rowOf('th', columns));
   rows.forEach(function (row) {
-    var read = readRow(row.words), cells = read.words.split('|').map(function (words, i) {
+    var cells = row.words.split('|').map(function (words, i) {
       var column = (columns[i] || {}).mark;
       return readValue(words, column === '?' ? column : row.mark || column);
     });
     var nameOf = typed && function (i) { return [(columns[i] || {}).words, cells[0].words].join(' ').trim(); };
-    made.append(linked(rowOf('td', cells, nameOf), read.to));
+    made.append(rowOf('td', cells, nameOf));
   });
   part.append(made);
   return part;

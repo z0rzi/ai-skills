@@ -30,7 +30,7 @@ MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 OPENING_SECONDS = 3
 
 # What the page runs, in this order.
-SCRIPTS = ["outline.js", "kinds.js", "map.js", "rules.js", "screens.js", "handmade.js", "enlarge.js", "page.js"]
+SCRIPTS = ["outline.js", "kinds.js", "rules.js", "handmade.js", "enlarge.js", "page.js"]
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
@@ -53,10 +53,6 @@ PAGE = """<!DOCTYPE html>
 <script src="{mermaid}"></script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute"><filter id="rough" filterUnits="userSpaceOnUse" x="-5000" y="-5000" width="10000" height="10000">
-  <feTurbulence baseFrequency=".02" numOctaves="2" seed="1"/>
-  <feDisplacementMap in="SourceGraphic" scale="4"/>
-</filter></svg>
 <main></main>
 <script>
 {js}
@@ -102,8 +98,8 @@ def write(path, content):
 class Page:
     """The page in a folder: a file the browser opens, and the script it reads its content from.
 
-    Its content is a list of places, from top to bottom: each a Sketch or a part of the Big
-    picture, with its drawings. A part is `changed` when it was drawn since the round started.
+    Its content is a list of places, from top to bottom: each a part of the Big picture, with its
+    drawings. A part is `changed` when it was drawn since the round started.
     """
 
     CONTENT = "content = "
@@ -123,7 +119,6 @@ class Page:
             yield places
             if not places and not self.file.exists():
                 return
-            places.sort(key=lambda place: place["kind"] != "sketch")
             write(self.script, (self.CONTENT + json.dumps(places)).encode())
             if not self.file.exists():
                 write(self.file, self.html().encode())
@@ -167,10 +162,15 @@ def parse(text):
     return [{"caption": caption, "text": text.strip("\n")} for caption, text in drawings]
 
 
+def is_place(place, other):
+    """Whether `place` and `other` are one place of the page: of one kind, under one name."""
+    return (place["kind"], place["name"]) == (other["kind"], other["name"])
+
+
 def put(place, places):
     """Puts `place` among `places`, over the one with its name if there is one."""
     for i, old in enumerate(places):
-        if (old["kind"], old["name"]) == (place["kind"], place["name"]):
+        if is_place(old, place):
             places[i] = place
             return
     places.append(place)
@@ -192,11 +192,12 @@ def check(place):
 
 
 def command_draw(args):
+    if args.sketch is not None:
+        raise Refused("Sketches are gone: the page holds the Big picture alone, drawn with --part")
     drawings = parse(sys.stdin.read())
     if not drawings:
         raise Refused("no drawing on standard input")
-    kind, name = ("sketch", args.sketch) if args.part is None else ("part", args.part)
-    place = {"kind": kind, "name": name, "drawings": drawings, "changed": kind == "part"}
+    place = {"kind": "part", "name": args.part, "drawings": drawings, "changed": True}
     page = Page(args.folder)
     first = not page.file.exists()
     check(place)
@@ -228,13 +229,10 @@ def open_in_browser(file):
 
 def command_remove(args):
     with Page(args.folder).edit() as places:
-        kind, names = ("sketch", args.numbers) if args.part is None else ("part", [args.part])
-        there = [place["name"] for place in places if place["kind"] == kind]
-        if unknown := [name for name in names if name not in there]:
-            called = "Sketch" if kind == "sketch" else "part"
-            raise Refused(f"no {called} {', '.join(unknown)} on the page")
-        gone = names or there
-        places[:] = [p for p in places if p["kind"] != kind or p["name"] not in gone]
+        gone = {"kind": "part", "name": args.part}
+        if not [place for place in places if is_place(place, gone)]:
+            raise Refused(f"no part {args.part} on the page")
+        places[:] = [place for place in places if not is_place(place, gone)]
 
 
 def command_round(args):
@@ -248,9 +246,8 @@ def command_delete(args):
 
 
 HELP_ABOUT = """\
-Puts the drawings of a grilling on a page on this machine: rough, in the user's light
-or dark theme. At the top, the Sketches, each with the number of its question or note.
-Below, the parts of the Big picture, each under its name. The page opens by itself at
+Puts the drawings of a grilling on a page on this machine, in the user's light or dark
+theme: the parts of the Big picture, each under its name. The page opens by itself at
 the first drawing, and follows the next ones.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
@@ -270,31 +267,21 @@ drawings:
   be compared when the y-axis starts at 0, as below.
 
   `?` in front of a drawing says it is undecided, and `+` that it is new in what exists.
-  In a table, a map or screens, they can be in front of any line too: a row, a point, a
-  screen, a part. In a Mermaid diagram, `?` can be in front of any label: `wait[? Remind]`.
+  In a table, they can be in front of a row too. In a Mermaid diagram, `?` can be in
+  front of any label: `wait[? Remind]`.
 
   A table has the titles of its columns, then its rows. The title of a column takes a
   mark for the whole column, and a value can be undecided too: `Durand | ? 10 %`.
 
-  A map has points, zones and lines. A place on it is `<x> <y>`, x going east and y north
-  in any unit, or the name of a point. A zone is a rectangle between two corners, or has
-  all its corners.
+  A table can end with a script, in JavaScript, for the rule being decided: the user types
+  in its cells and sees what it gives. `field['Total 1042']` is the cell of the column
+  Total in the row whose first cell is 1042: a number if it reads as one (`1 240,50 €`,
+  `3 days`), or its words. The cells the script writes are its results: the user cannot
+  type in them. A number gets the unit and the decimals its cell is drawn with, such as
+  `0.00 €`. `script fr` reads and writes the numbers in French, `script en` in English.
 
   In a terminal, what the user types starts with `>`, and the rest is the agent's.
   `?` can be in front of any line there. A `+` is part of the text, as in a diff.
-
-  Screens are clicked through, from the first one. Each is a `screen <name>`, or a
-  `popup <name>`, which opens over the screen the user is on. Its parts, those of the
-  example, are indented under it. `-> <name>` ends a button, an entry of a sidebar or a
-  row of a table that leads to another screen of the drawing. The value of a field can be
-  undecided too: `Delay: ? 3 days`.
-
-  A screen can have a script, in JavaScript, for the rule being decided: the user types in
-  the fields and sees what it gives. `field.Total`, or `field['Total due']`, is the field of
-  that name on the screen: a number if it reads as one (`1 240,50 €`, `3 days`), or its
-  words. The fields the script writes are its results: the user cannot type in them. A
-  number gets the unit and the decimals its field is drawn with, such as `0.00 €`.
-  `script fr` reads and writes the numbers in French, `script en` in English.
 
   A drawing that fits no other kind is written by hand, which is slower: `html`, then HTML
   with its own styles and scripts, which do not reach the other drawings. The colours of the
@@ -336,12 +323,13 @@ drawings:
     Client | Today | ? Tomorrow
     Durand | 10 % | 12 %
     + Martin | none | 5 %
-  === A map
-  map
-    zone Lyon: 0 0, 40 30
-    point Depot: 10 5
-    ? point Durand: 30 20
-    line Morning round: Depot, Durand, 55 10
+  === A rule to try
+  table Discount before tax
+    Order | Price | Discount | Tax | Total
+    1042 | 100 € | 10 € | 20 % | 0.00 €
+    script en
+      const net = field['Price 1042'] - field['Discount 1042']
+      field['Total 1042'] = net * (1 + field['Tax 1042'] / 100)
   === A terminal
   terminal
     > Rebuild the report
@@ -349,35 +337,6 @@ drawings:
       prices    2h
       orders    3h
     ? Shall I tell the client
-  === Screens
-  screen Orders
-    sidebar Acme
-      Orders -> Orders
-      ? Exports
-    text 2 orders this week
-    table
-      Client | Amount | + Discount
-      Durand | 1 240 € | 10 % -> Order 1042
-      Martin | 310 € | none
-    + button New order -> New order
-  popup New order
-    form
-      Client: Martin
-      Amount: 310 €
-    button Save -> Orders
-  screen Order 1042
-    ? text What the client ordered
-    button Back -> Orders
-  === A rule to try
-  screen Discount before tax
-    form
-      Price: 100 €
-      Discount: 10 €
-      Tax: 20 %
-      Total: 0.00 €
-    script en
-      const net = field.Price - field.Discount
-      field.Total = net * (1 + field.Tax / 100)
   === By hand
   html
     <p>Chairs sold: <input type="range" max="50" value="10" oninput="show(this.value)"></p>
@@ -389,11 +348,11 @@ drawings:
 """
 
 HELP_DRAW = """\
-Puts the drawings on standard input on the page of <folder>, as one Sketch or one part
-of the Big picture, and prints the path of the page. Drawn again under the same number
-or name, it takes the place of the one before. The folder is created if there is none.
+Puts the drawings on standard input on the page of <folder>, as one part of the Big
+picture, and prints the path of the page. Drawn again under the same name, it takes the
+place of the one before. The folder is created if there is none.
 
-  sketch draw /tmp/session --sketch Q4 <<'EOF'
+  sketch draw /tmp/session --part "An order" <<'EOF'
   flowchart LR
     A[Order sent] --> B[Paid]
   EOF
@@ -403,16 +362,14 @@ Kinds of drawing, each with an example: sketch --help
 """
 
 HELP_REMOVE = """\
-Takes the Sketches with these numbers off the page, or all of them when none is given.
-The Big picture stays. With --part, takes that part of the Big picture off instead.
+Takes a part of the Big picture off the page.
 
-  sketch remove /tmp/session Q4 1a
   sketch remove /tmp/session --part "An order"
 """
 
 HELP_ROUND = """\
 Starts a new round: from now on, the parts of the Big picture that get drawn are marked
-as changed, and the marks of the last round leave. The Sketches stay.
+as changed, and the marks of the last round leave.
 """
 
 HELP_DELETE = """\
@@ -442,12 +399,11 @@ def main():
 
     draw = command("draw", command_draw, "put drawings on the page", HELP_DRAW)
     place = draw.add_mutually_exclusive_group(required=True)
-    place.add_argument("--sketch", metavar="<number>", help="a Sketch, for this question or note")
+    # Sketches are gone: one asked for is refused with a message that says so.
+    place.add_argument("--sketch", help=argparse.SUPPRESS)
     place.add_argument("--part", metavar="<name>", help="this part of the Big picture")
-    remove = command("remove", command_remove, "take drawings off the page", HELP_REMOVE)
-    gone = remove.add_mutually_exclusive_group()
-    gone.add_argument("numbers", nargs="*", default=[], metavar="number", help="the number of a Sketch")
-    gone.add_argument("--part", metavar="<name>", help="this part of the Big picture")
+    remove = command("remove", command_remove, "take a part off the page", HELP_REMOVE)
+    remove.add_argument("--part", metavar="<name>", required=True, help="this part of the Big picture")
     command("round", command_round, "start a new round", HELP_ROUND)
     command("delete", command_delete, "delete the page", HELP_DELETE)
     args = parser.parse_args()

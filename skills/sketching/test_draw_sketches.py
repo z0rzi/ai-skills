@@ -73,6 +73,8 @@ ROUND = """Two questions on the report.
 
 🏷️ **Q5** - **Name**: What is it called?"""
 
+BIG_PICTURE = "\n\n👀 **Big picture**: redrawn with your last answers."
+
 
 class DrawSketches(HookCase):
     """The `draw-sketches` hook, wired on Stop by the `sketching` skill."""
@@ -89,20 +91,18 @@ class DrawSketches(HookCase):
         self.assertEqual(output["hookEventName"], "Stop")
         return output["additionalContext"]
 
-    def test_a_round_with_sketches_coming_continues_the_turn_and_names_them(self):
-        self.assertEqual(self.assertContinued(self.stop(ROUND)), "Draw the Sketches of Q4, 4a.")
-
     def test_a_round_that_announces_the_big_picture_has_its_drawer_started(self):
-        coming = "\n\n👀 **Big picture**: redrawn with your last answers."
-        self.assertEqual(self.assertContinued(self.stop("🔥 **Q5** - **Its name?**" + coming)), "Start the drawer.")
-        self.assertEqual(
-            self.assertContinued(self.stop(ROUND + coming)), "Start the drawer. Draw the Sketches of Q4, 4a."
-        )
+        for message in ["🔥 **Q5** - **Its name?**" + BIG_PICTURE, ROUND + BIG_PICTURE]:
+            with self.subTest(message=message[:20]):
+                self.assertEqual(self.assertContinued(self.stop(message)), "Start the drawer.")
 
-    def test_a_message_with_no_sketch_coming_ends_the_turn(self):
+    def test_a_round_with_eyes_on_its_question_lines_only_ends_the_turn(self):
+        self.assertSilent(self.stop(ROUND))
+
+    def test_a_message_with_no_big_picture_coming_ends_the_turn(self):
         for message in [
-            ROUND.replace("👀 ", ""),
-            "The Sketches are on the page. Q4 👀 got none.",
+            (ROUND + BIG_PICTURE).replace("👀 ", ""),
+            "The Big picture is on the page. Q4 👀 got none.",
             "I'll keep 👀 on **3 files**.",
             "The **Big picture** is up to date.",
             "",
@@ -117,25 +117,26 @@ class DrawSketches(HookCase):
         (self.home / "transcript.jsonl").write_text("".join(lines), encoding="utf-8")
 
     def test_a_turn_already_continued_goes_on_again_only_if_the_user_answered_since(self):
-        asked = {"type": "hook_additional_context", "content": [self.assertContinued(self.stop(ROUND))]}
+        announced = ROUND + BIG_PICTURE
+        asked = {"type": "hook_additional_context", "content": [self.assertContinued(self.stop(announced))]}
         answer = {"type": "queued_command", "commandMode": "prompt", "prompt": "Q4: show me\u2028with other amounts"}
         report = {"type": "queued_command", "commandMode": "task-notification", "prompt": "<task-notification>"}
 
         self.record(answer, asked)
-        self.assertSilent(self.stop(ROUND, active=True))
+        self.assertSilent(self.stop(announced, active=True))
 
         self.record(asked, report)
-        self.assertSilent(self.stop(ROUND, active=True))
+        self.assertSilent(self.stop(announced, active=True))
 
         self.record(asked, answer)
-        self.assertEqual(self.assertContinued(self.stop(ROUND, active=True)), "Draw the Sketches of Q4, 4a.")
+        self.assertEqual(self.assertContinued(self.stop(announced, active=True)), "Start the drawer.")
 
-    def test_a_turn_continued_by_another_hook_still_gets_its_sketches(self):
+    def test_a_turn_continued_by_another_hook_still_gets_its_drawer(self):
         self.record({"type": "hook_additional_context", "content": ["Finish the report."]})
-        self.assertContinued(self.stop(ROUND, active=True))
+        self.assertContinued(self.stop(ROUND + BIG_PICTURE, active=True))
 
     def test_a_turn_already_continued_ends_when_its_transcript_cannot_be_read(self):
-        self.assertSilent(self.stop(ROUND, active=True))
+        self.assertSilent(self.stop(ROUND + BIG_PICTURE, active=True))
 
     def test_unexpected_input_ends_the_turn(self):
         self.assertSilent(self.stop(None))

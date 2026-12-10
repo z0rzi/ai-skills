@@ -2,9 +2,9 @@
 """The Stop hook of the `sketching` skill, declared there: continues the turn to draw a round.
 
 A round goes out as a message with no tool call, because text before one reaches the user only as
-a summary. When 👀 announce drawings in it, the hook has the drawer of the Big picture started and
-the Sketches drawn, in the same turn.
-With no 👀, or on any unexpected input, the turn ends.
+a summary. When a line of it announces the Big picture with 👀, the hook has its drawer started, in
+the same turn.
+With no such line, 👀 on a question or note included, or on any unexpected input, the turn ends.
 """
 
 import json
@@ -12,21 +12,19 @@ import re
 import sys
 from pathlib import Path
 
-BIG_PICTURE = "Big picture"
-# A line that opens on 👀, up to the number of its question or note, or the name of the Big picture.
-COMING = re.compile(rf"^[>\s]*👀[^*\n]*\*\*(Q?\d+[a-z]?|{BIG_PICTURE})\b", re.MULTILINE)
+# A line that opens on 👀, up to the name of the Big picture.
+COMING = re.compile(r"^[>\s]*👀[^*\n]*\*\*Big picture\b", re.MULTILINE)
 DRAWER = "Start the drawer."
-SKETCHES = "Draw the Sketches of"
 
 
 def unanswered(transcript):
-    """Whether the hook asked for drawings and no message of the user came since."""
+    """Whether the hook asked for the drawer and no message of the user came since."""
     asked = False
     with Path(transcript).open(encoding="utf-8") as lines:
         for line in lines:
             attachment = json.loads(line).get("attachment") or {}
             if attachment.get("type") == "hook_additional_context":
-                asked = asked or any(text.startswith((DRAWER, SKETCHES)) for text in attachment["content"])
+                asked = asked or any(text.startswith(DRAWER) for text in attachment["content"])
             elif attachment.get("commandMode") == "prompt":
                 asked = False
     return asked
@@ -34,15 +32,12 @@ def unanswered(transcript):
 
 def request(payload):
     """What to tell the griller for the turn to go on, or None to let it end."""
-    coming = COMING.findall(payload["last_assistant_message"])
-    # A turn goes on once for its round. The user may answer while the Sketches are drawn: the next
+    coming = COMING.search(payload["last_assistant_message"])
+    # A turn goes on once for its round. The user may answer while it goes on: the next
     # round then ends the same turn, which goes on for that one too.
     if not coming or payload["stop_hook_active"] and unanswered(payload["transcript_path"]):
         return None
-    asks = [DRAWER] if BIG_PICTURE in coming else []
-    if numbers := [number for number in coming if number != BIG_PICTURE]:
-        asks.append(f"{SKETCHES} {', '.join(numbers)}.")
-    return " ".join(asks)
+    return DRAWER
 
 
 def main():

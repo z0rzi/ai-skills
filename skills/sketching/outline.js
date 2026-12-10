@@ -43,12 +43,6 @@ function withoutLines(line) {
   return line;
 }
 
-// `to` is the screen that `made` leads to, if it does.
-function linked(made, to) {
-  if (to != null) made.dataset.to = to;
-  return made;
-}
-
 function titled(tag, line) {
   return el(tag, line.kind, line.rest && '<h3>' + esc(line.rest) + '</h3>');
 }

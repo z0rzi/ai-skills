@@ -5,6 +5,7 @@ The first run needs the network, for the copy of Mermaid the command keeps on th
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,27 +21,9 @@ import headless
 SCRIPT = Path(__file__).resolve().parent / "sketch"
 FLOW = "flowchart LR\n  A[Kept] --> B\n"
 ORDERS = """\
-screen Orders
-  sidebar Acme
-    Invoices
-  table
-    Client | Amount
-    Durand | 1 240 €
-  button Add
-"""
-SHOP = """\
-screen Orders
-  table
-    Client | Amount
-    Durand | 1 240 € -> An order
-  button Add -> New order
-popup New order
-  text For which client?
-  button Cancel -> Orders
-screen An order
-  sidebar
-    Back -> Orders
-  text 3 chairs
+table Orders
+  Client | Amount
+  Durand | 1 240 €
 """
 NO_NETWORK = {"https_proxy": "http://127.0.0.1:9", "no_proxy": ""}
 
@@ -71,7 +54,7 @@ class SketchCase(unittest.TestCase):
         self.folder = Path(tmp.name)
 
     def draw(self, text, *place, env=None):
-        """Draws `text` as a Sketch or a part of the Big picture, whichever `place` says."""
+        """Draws `text` as the part of the Big picture `place` names, or as Orders."""
         place = place or ("--part", "Orders")
         return self.sketch("draw", str(self.folder), *place, input=text, env=env)
 
@@ -107,16 +90,6 @@ class SketchCase(unittest.TestCase):
             f"  if (document.body.innerText.includes({words!r})) resolve(); }}, 50))"
         )
 
-    def click(self, page, words):
-        """Clicks in the middle of what the owner reads as `words`, as long as nothing covers it."""
-        page.evaluate(
-            "(() => { var found = [...document.querySelectorAll('button, td')]"
-            f"  .filter(e => e.innerText == {words!r} && e.checkVisibility({{visibilityProperty: true}}))"
-            "  .map(e => { var r = e.getBoundingClientRect();"
-            "    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); });"
-            "  found[0].click(); })()"
-        )
-
     def dashed(self, page):
         """The words of each dashed box the owner sees."""
         return page.evaluate(
@@ -126,11 +99,11 @@ class SketchCase(unittest.TestCase):
             "  .map(e => e.innerText ?? e.textContent)"
         )
 
-    def refused(self, text, why):
-        """The command says `why` it does not draw `text`, and the page stays as it was."""
+    def refused(self, text, why, *place):
+        """The command says `why` it does not draw `text` where `place` says, and the page stays as it was."""
         before = self.draw(ORDERS)
 
-        result = self.draw(text)
+        result = self.draw(text, *place)
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(why, result.stderr)
@@ -235,313 +208,8 @@ class KindsTest(SketchCase):
                 self.assertEqual(sorted(" ".join(box.split()) for box in boxes), undecided)
 
 
-class ScreensTest(SketchCase):
-    """Rough screens, as the owner sees them and clicks through them."""
-
-    def test_a_screen_is_made_of_ready_parts(self):
-        page = self.drawn(
-            f"{ORDERS}  text Sorted by date\n  form\n    Client: Martin\n    Note:\n"
-        )
-
-        words = self.labels(page)
-        for word in ["Acme", "Invoices", "Durand", "1 240 €", "Add", "Sorted by date", "Note"]:
-            self.assertIn(word, words)
-        fields = page.evaluate("[...document.querySelectorAll('input')].map(i => i.value)")
-        self.assertEqual(fields, ["Martin", ""])
-
-    def test_a_button_shows_the_screen_it_leads_to(self):
-        page = self.drawn(SHOP)
-        self.assertNotIn("3 chairs", self.labels(page))
-
-        self.click(page, "Durand")
-        self.assertIn("3 chairs", self.labels(page))
-        self.assertNotIn("Durand", self.labels(page))
-
-        self.click(page, "Back")
-        self.assertIn("Durand", self.labels(page))
-        self.assertNotIn("3 chairs", self.labels(page))
-
-    def test_a_popup_is_over_the_screen_the_owner_is_on(self):
-        popup = "popup New order\n  text For which client?\n  button Cancel -> Orders\n"
-        self.assertIn(popup, SHOP)
-        page = self.drawn(SHOP.replace(popup, "") + popup)
-        self.assertNotIn("For which client?", self.labels(page))
-
-        self.click(page, "Add")
-        self.assertIn("For which client?", self.labels(page))
-        self.assertIn("Durand", self.labels(page))
-
-        self.click(page, "Durand")
-        self.assertIn("For which client?", self.labels(page))
-
-        self.click(page, "Cancel")
-        self.assertNotIn("For which client?", self.labels(page))
-
-    def test_a_button_can_be_in_a_form_or_a_sidebar(self):
-        page = self.drawn(
-            "screen Orders\n  sidebar\n    button Next --> Last\n"
-            "  form\n    Client: Martin\n    button Save -> Last\n"
-            "screen Last\n  text Saved\n  button Back -> Orders\n"
-        )
-
-        for button in ["Save", "Next"]:
-            self.click(page, button)
-            self.assertIn("Saved", self.labels(page))
-            self.click(page, "Back")
-
-    def test_a_long_value_is_not_cut_off(self):
-        page = self.drawn(f"screen Client\n  form\n    Address: {'12 rue de la République, ' * 3}\n")
-
-        cut = page.evaluate("(i => i.scrollWidth - i.clientWidth)(document.querySelector('input'))")
-        self.assertLessEqual(cut, 0)
-
-    def test_a_popup_can_be_drawn_alone(self):
-        page = self.drawn("popup New order\n  text For which client?\n")
-
-        self.assertIn("For which client?", self.labels(page))
-
-    def test_a_screen_no_button_leads_to_can_be_reached(self):
-        page = self.drawn(f"{SHOP}screen Empty\n  text No order yet\n")
-
-        self.click(page, "Empty")
-
-        self.assertIn("No order yet", self.labels(page))
-
-    def test_a_button_that_leads_to_no_screen_is_an_error(self):
-        self.refused("screen Report\n  button Add -> Nowhere\n", "no screen Nowhere")
-
-    def test_two_screens_with_one_name_are_an_error(self):
-        self.refused(f"{ORDERS}popup Orders\n  text Hello\n", "two screens Orders")
-
-    def test_a_part_that_does_not_exist_is_an_error(self):
-        self.refused("screen Report\n  carousel Photos\n", '"carousel Photos" cannot be')
-
-    def test_a_table_written_as_markdown_is_an_error(self):
-        self.refused("screen Report\n  table\n    | Client |\n    |---|\n", 'starts with "|"')
-
-    def test_a_screen_or_a_part_with_nothing_in_it_is_an_error(self):
-        self.refused(f"{ORDERS}screen Empty\n", "nothing in: screen Empty")
-        self.refused("screen Report\n  table Orders\n  button Add\n", "nothing in: table Orders")
-
-    def test_a_line_under_one_that_takes_none_is_an_error(self):
-        self.refused("screen Report\n  button Add\n    Client: Martin\n", "Client: Martin")
-        self.refused("screen Report\n  form\n    Client:\n      Martin\n", "Martin")
-
-    MARKED = textwrap.dedent("""\
-        screen Orders
-          sidebar
-            Invoices
-            ? Exports
-          ? form Filters
-            Client: Martin
-          table
-            Client | + Discount | ? Margin
-            Durand | 10 % | 30 %
-            + Martin | 5 % | 20 %
-          + button Add
-          button Print
-        """)
-
-    def test_what_is_undecided_is_a_dashed_box_with_a_question_mark(self):
-        boxes = self.dashed(self.drawn(self.MARKED))
-
-        self.assertTrue(all("?" in box for box in boxes), boxes)
-        words = " ".join(boxes)
-        for word in ["Exports", "Filters", "MARGIN", "30 %", "20 %"]:
-            self.assertIn(word, words)
-        for word in ["Invoices", "10 %", "Add"]:
-            self.assertNotIn(word, words)
-
-    def test_a_whole_screen_or_popup_can_be_undecided(self):
-        for kind in ["screen", "popup"]:
-            with self.subTest(kind):
-                (box,) = self.dashed(self.drawn(f"? {kind} Exports\n  text As a file\n"))
-
-                self.assertEqual(box.split(), ["As", "a", "file", "?"])
-
-    def test_a_value_can_be_undecided(self):
-        page = self.drawn(
-            "screen Orders\n  form\n    Delay: ?\n    Rise: + 5 %\n"
-            "  table\n    Client | Discount\n    Durand | ? 10 %\n    Martin | + 5 %\n"
-        )
-
-        boxes = ["".join(box.split()) for box in self.dashed(page)]
-        self.assertEqual(boxes, ["Delay?", "10%?"])
-        self.assertIn("+ 5 %", self.labels(page))
-
-    def test_what_is_new_is_highlighted_unlike_what_the_last_answers_changed(self):
-        page = self.drawn(self.MARKED)
-
-        new, plain, changed = page.evaluate(
-            "['Add', 'Print', 'Orders'].map(words => getComputedStyle("
-            "  [...document.querySelectorAll('h2, .drawings button:not([data-to])')]"
-            "    .find(e => e.innerText == words)).backgroundColor)"
-        )
-        self.assertEqual(len({new, plain, changed}), 3)
-        cells = page.evaluate(
-            f"[...document.querySelectorAll('th, td')]"
-            f"  .filter(e => getComputedStyle(e).backgroundColor == {new!r}).map(e => e.innerText)"
-        )
-        self.assertEqual(cells, ["DISCOUNT", "10 %", "Martin", "5 %"])
-
-
-class RuleTest(SketchCase):
-    """A screen with a script, for the rule being decided."""
-
-    # 10 € off a price of 100 €, with a tax of 20 %.
-    FORM = "  form\n    Price: 100 €\n    Discount: 10 €\n    Tax: 20 %\n    Total:\n"
-    BEFORE_TAX = (
-        f"screen Discount before tax\n{FORM}  script en\n"
-        "    var net = field.Price - field.Discount\n"
-        "    field.Total = net * (1 + field.Tax / 100)\n"
-    )
-    AFTER_TAX = (
-        f"screen Discount after tax\n{FORM}  script en\n"
-        "    field.Total = field.Price * (1 + field.Tax / 100) - field.Discount\n"
-    )
-
-    def fields(self, name):
-        """The fields `name`, one for each drawing."""
-        return f"$$('label').filter(l => l.innerText.trim() == {name!r}).map(l => $('input', l))"
-
-    def type(self, page, name, value):
-        """Types `value` in each field `name`, in place of what is there."""
-        page.evaluate(
-            f"{self.fields(name)}.forEach(field => {{"
-            "  field.focus(); document.execCommand('selectAll');"
-            f"  document.execCommand('insertText', false, {value!r}); }})"
-        )
-
-    def values(self, page, name):
-        return page.evaluate(f"{self.fields(name)}.map(field => field.value)")
-
-    def test_the_result_follows_what_the_owner_types(self):
-        page = self.drawn(f"=== Before tax\n{self.BEFORE_TAX}=== After tax\n{self.AFTER_TAX}")
-        self.assertEqual(self.values(page, "Total"), ["108", "110"])
-
-        self.type(page, "Discount", "50 €")
-
-        self.assertEqual(self.values(page, "Total"), ["60", "70"])
-
-    def test_a_result_has_the_language_of_the_script_and_the_unit_it_is_drawn_with(self):
-        for language, drawn, shown in [
-            ("fr", " 0,00 €", "12 340,60 €"),
-            ("fr", " 0 € / mois", "12 340,6 € / mois"),
-            ("fr", " 0,000 kg", "12 340,600 kg"),
-            ("fr", "", "12 340,6"),
-            ("en", " 0.00 €", "12,340.60 €"),
-            ("en", " $0", "$12,340.6"),
-            ("en", " none", "12,340.6"),
-        ]:
-            with self.subTest(language=language, drawn=drawn):
-                page = self.drawn(
-                    f"screen Order\n  form\n    Date: May 5, 2026\n    Version: 1.2\n    Total:{drawn}\n"
-                    f"  script {language}\n    field.Total = 12340.6\n"
-                )
-
-                (total,) = self.values(page, "Total")
-                self.assertEqual(" ".join(total.split()), shown)
-
-    def test_a_negative_result_has_its_sign_in_front(self):
-        page = self.drawn("screen Order\n  form\n    Left: $0.00\n  script en\n    field.Left = -50\n")
-
-        self.assertEqual(self.values(page, "Left"), ["-$50.00"])
-
-    def test_a_script_that_does_not_say_its_language_is_an_error(self):
-        self.refused(f"screen Order\n{self.FORM}  script\n    field.Total = 2\n", "script fr")
-
-    def test_a_result_the_script_reads_is_not_rounded(self):
-        page = self.drawn(
-            "screen Order\n  form\n    Price: 1.234\n    Net: 0.00 €\n    Total: 0.00 €\n"
-            "  script en\n    field.Net = field.Price\n    field.Total = field.Net * 100\n"
-        )
-        self.assertEqual(self.values(page, "Net") + self.values(page, "Total"), ["1.23 €", "123.40 €"])
-
-        self.type(page, "Price", "2.345")
-        self.assertEqual(self.values(page, "Total"), ["234.50 €"])
-
-    def test_reads_numbers_as_the_owner_writes_them_and_words_as_they_are(self):
-        numbers = {
-            "en": {
-                "1 240,50 €": 1240.5, "3 days": 3, "-0.5": -0.5, "$1,200.50": 1200.5, "-$20": -20,
-                "1,200": 1200, "0,125": 0.125, "800 € / month": 800,
-            },
-            "fr": {"1 240,50 €": 1240.5, "1,500 kg": 1.5, "12.5": 12.5, "900 € HT": 900},
-        }
-        for language, typed in numbers.items():
-            page = self.drawn(
-                "screen Order\n  form\n    Client: Martin\n    Amount :\n    Shown:\n"
-                f"  script {language}\n    field.Shown = `${{field.Client}} ${{field.Amount * 2}}`\n"
-            )
-            for words, number in typed.items():
-                with self.subTest(language=language, typed=words):
-                    self.type(page, "Amount", words)
-
-                    self.assertEqual(self.values(page, "Shown"), [f"Martin {number * 2:g}"])
-
-    def test_words_that_start_with_a_number_are_words(self):
-        for words in ["30 jours fin de mois", "12 rue de la Paix"]:
-            with self.subTest(words):
-                page = self.drawn(
-                    f"screen Order\n  form\n    Terms: {words}\n    Shown:\n"
-                    "  script fr\n    field.Shown = `${field.Terms}`\n"
-                )
-
-                self.assertEqual(self.values(page, "Shown"), [words])
-
-    def test_a_field_with_nothing_in_it_counts_for_nothing(self):
-        page = self.drawn(
-            "screen Order\n  form\n    Client: Martin\n    Price: 100 €\n    Shipping: 10 €\n"
-            "    Gift:\n    Total:\n    Label:\n  script en\n"
-            "    field.Total = field.Price + field.Shipping + field.Gift\n"
-            "    field.Label = 'For ' + field.Client\n"
-        )
-        self.assertEqual(self.values(page, "Total"), ["110"])
-
-        self.type(page, "Client", " ")
-        self.type(page, "Shipping", " ")
-        self.assertEqual(self.values(page, "Total"), ["100"])
-        self.assertEqual(self.values(page, "Label"), ["For "])
-
-        self.type(page, "Shipping", "-")
-        self.assertEqual(self.values(page, "Total"), [""])
-
-    def test_no_result_is_left_from_what_was_typed_before(self):
-        page = self.drawn(
-            "screen Order\n  form\n    Price: 200\n    Discount: none\n    Total:\n  script en\n"
-            "    if (field.Price > 100) {\n      field.Discount = '10 %'\n    }\n"
-            "    field.Total = field.Price * 2\n"
-        )
-        self.assertEqual(self.values(page, "Discount"), ["10 %"])
-
-        self.type(page, "Price", "50")
-        self.assertEqual(self.values(page, "Discount") + self.values(page, "Total"), ["none", "100"])
-
-        self.type(page, "Price", "a lot")
-        self.assertEqual(self.values(page, "Discount") + self.values(page, "Total"), ["", ""])
-
-    def test_a_script_that_fails_is_an_error(self):
-        rules = {
-            "field.Total = amount * 2": "amount is not defined",
-            "field.Total = (2": "Unexpected token",
-            "field.Total = field.Amount * 2": "no field Amount",
-            "field.Sum = 2": "no field Sum",
-            "field.Total = field.Client * 2": "Total would be NaN",
-        }
-        for rule, why in rules.items():
-            with self.subTest(rule):
-                form = "  form\n    Client: Martin\n    Total:\n"
-                self.refused(f"screen Order\n{form}  script en\n    {rule}\n", why)
-
-    def test_a_script_with_nothing_under_it_is_an_error(self):
-        self.refused(f"{ORDERS}  script alert(1)\n", "nothing in: script alert(1)")
-
-    def test_a_script_that_never_ends_is_an_error(self):
-        self.refused(f"screen Order\n{self.FORM}  script en\n    while (true) {{}}\n", "the drawing never")
-
-
 class TableRuleTest(SketchCase):
-    """A table with a script, for the rule being decided: `RuleTest`'s cases, on tables."""
+    """A table with a script, for the rule being decided."""
 
     # 10 € off a price of 100 €, with a tax of 20 %, for order 1042.
     ORDER = "  Order | Price | Discount | Tax | Total\n  1042 | 100 € | 10 € | 20 % |\n"
@@ -770,6 +438,22 @@ class TableTest(SketchCase):
     def test_a_row_that_is_not_under_the_table_is_an_error(self):
         self.refused("table\n  Client | Margin\nDurand | 30 %\n", '"Durand | 30 %"')
 
+    def test_a_table_written_as_markdown_is_an_error(self):
+        self.refused("table\n  | Client |\n  |---|\n", 'starts with "|"')
+
+    def test_what_is_new_is_highlighted_unlike_what_the_last_answers_changed(self):
+        page = self.drawn("table\n  Client | + Discount | Margin\n  Durand | 10 % | 30 %\n  + Martin | 5 % | 20 %\n")
+
+        new, plain, changed = page.evaluate(
+            "['Martin', 'Durand', 'Orders'].map(words => getComputedStyle("
+            "  $$('h2, td').find(e => e.innerText == words)).backgroundColor)"
+        )
+        self.assertEqual(len({new, plain, changed}), 3)
+        cells = page.evaluate(
+            f"$$('th, td').filter(e => getComputedStyle(e).backgroundColor == {new!r}).map(e => e.innerText)"
+        )
+        self.assertEqual(cells, ["DISCOUNT", "10 %", "Martin", "5 %", "20 %"])
+
 
 class ChartTest(SketchCase):
     """Charts are Mermaid's."""
@@ -818,86 +502,6 @@ class ChartTest(SketchCase):
 
         self.assertIn("June", box)
         self.assertIn("?", box)
-
-
-class MapTest(SketchCase):
-    ROUND = textwrap.dedent("""\
-        map Deliveries
-          line Morning round: Depot, Durand, 40 0
-          point Depot: 10 5
-          ? point Durand: 30 25
-          zone Lyon: 0 0, 40 30
-        """)
-
-    def test_points_zones_and_lines_are_where_the_text_says(self):
-        page = self.drawn(self.ROUND)
-
-        for word in ["Deliveries", "Morning round", "Lyon"]:
-            self.assertIn(word, self.labels(page))
-        depot, durand = page.evaluate(
-            "$$('path.point').map(p => { var r = p.getBoundingClientRect();"
-            "  return {x: r.x + r.width / 2, y: r.y}; })"
-        )
-        self.assertLess(depot["x"], durand["x"])
-        self.assertGreater(depot["y"], durand["y"])
-        line, zone = page.evaluate(
-            "['.line', '.zone'].map(s => { var r = $(`figure ${s}`).getBoundingClientRect();"
-            "  return [r.left, r.right, r.bottom].map(Math.round); })"
-        )
-        self.assertAlmostEqual(line[0], depot["x"], delta=2)
-        self.assertEqual(line[1:], zone[1:])
-
-    def test_a_map_needs_no_network(self):
-        result = self.draw(self.ROUND, env=NO_NETWORK)
-
-        page = self.open(result.stdout.strip())
-        self.assertIn("Depot", self.labels(page))
-        loaded = page.evaluate("performance.getEntriesByType('resource').map(r => r.name)")
-        self.assertEqual([address for address in loaded if not address.startswith("file:")], [])
-
-    def test_a_place_or_a_whole_map_can_be_undecided(self):
-        (box,) = self.dashed(self.drawn(self.ROUND))
-        self.assertEqual(" ".join(box.split()), "Durand?")
-
-        whole, _ = self.dashed(self.drawn(f"? {self.ROUND}"))
-        self.assertIn("Depot", whole)
-
-    def test_a_map_of_one_point_can_be_drawn(self):
-        self.assertIn("Depot", self.labels(self.drawn("map\n  point Depot: 4.83 45.76\n")))
-
-    def test_a_long_name_stays_in_its_drawing(self):
-        point = "map\n  point Depot: 0 0\n  point Saint-Symphorien-sur-Coise: 20 10\n"
-        page = self.drawn(f"===\n{point}" * 3)
-
-        outside = page.evaluate(
-            "$$('.ground span').filter(s => s.getBoundingClientRect().right"
-            "  > s.closest('figure').getBoundingClientRect().right).map(s => s.innerText)"
-        )
-        self.assertEqual(outside, [])
-
-    def test_no_name_covers_one_that_is_undecided(self):
-        page = self.drawn(
-            "map\n  point Depot: 0 0\n  point Durand: 10 5.65\n  ? line Evening: Depot, 20 10\n"
-        )
-
-        on_top = page.evaluate(
-            "(() => { var r = $('.ground .undecided b').getBoundingClientRect();"
-            "  return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).innerText; })()"
-        )
-        self.assertEqual(on_top, "?")
-
-    def test_two_points_with_one_name_are_an_error(self):
-        self.refused("map\n  point Depot: 1 2\n  point Depot: 3 4\n", "two points Depot")
-
-    def test_a_line_to_a_point_that_is_not_there_is_an_error(self):
-        self.refused("map\n  point Depot: 1 2\n  line Round: Depot, Nowhere\n", "no point Nowhere")
-
-    def test_what_is_not_a_point_a_zone_or_a_line_is_an_error(self):
-        self.refused("map\n  river Rhône: 1 2, 3 4\n", "nor a zone or a line")
-
-    def test_a_point_is_at_one_place_and_a_line_goes_through_several(self):
-        self.refused("map\n  point Depot: 1 2, 3 4\n", "a point has one place")
-        self.refused("map\n  line Round: 1 2\n", "a line several")
 
 
 class TerminalTest(SketchCase):
@@ -977,14 +581,13 @@ class HandmadeTest(SketchCase):
 
     def test_its_styles_do_not_change_the_other_drawings(self):
         looks = (
-            "$$('.screen :is(p, button)').map(e => { var s = getComputedStyle(e);"
+            "$$('svg[id^=drawing] p').map(e => { var s = getComputedStyle(e);"
             "  return [s.display, s.color, s.fontSize]; })"
         )
-        screen = "screen Orders\n  text Hello\n  button Add\n"
-        alone = self.drawn(screen).evaluate(looks)
-        self.draw(screen)
+        alone = self.drawn(FLOW).evaluate(looks)
+        self.assertTrue(alone)
 
-        page = self.drawn(f"===\n{screen}===\n{self.STEPS}")
+        page = self.drawn(f"===\n{FLOW}===\n{self.STEPS}")
 
         self.assertEqual(page.evaluate(looks), alone)
         self.assertEqual(
@@ -1108,14 +711,6 @@ class SideBySideTest(SketchCase):
 
 
 class PlaceTest(SketchCase):
-    def test_a_sketch_is_at_the_top_with_its_number_and_the_big_picture_below(self):
-        self.draw("mindmap\n  Prices\n", "--part", "Report")
-        self.draw("mindmap\n  Tonight\n", "--sketch", "Q4")
-        result = self.draw("mindmap\n  Tomorrow\n", "--sketch", "1a")
-
-        words = self.labels(self.open(result.stdout.strip())).split()
-        self.assertEqual(words, ["Q4", "Tonight", "1a", "Tomorrow", "Report", "Prices"])
-
     def test_a_drawing_given_again_takes_the_place_of_the_first(self):
         self.draw("mindmap\n  Prices\n", "--part", "Report")
         self.draw("mindmap\n  Draft\n", "--part", "Orders")
@@ -1138,7 +733,7 @@ class OpenPageTest(SketchCase):
     def test_shows_a_new_drawing_by_itself(self):
         page = self.drawn(FLOW)
 
-        self.draw("mindmap\n  Tomorrow\n", "--sketch", "Q4")
+        self.draw("mindmap\n  Tomorrow\n", "--part", "Report")
 
         self.shows(page, "Tomorrow")
         self.assertIn("Kept", self.labels(page))
@@ -1156,16 +751,17 @@ class OpenPageTest(SketchCase):
         for part in ["Orders", "Report", "Prices"]:
             page = self.draw(tall, "--part", part).stdout.strip()
         page = self.open(page)
-        page.evaluate("scrollTo(0, document.querySelectorAll('section')[1].offsetTop - 50)")
-        self.assertAlmostEqual(self.top(page, "Report"), 50, delta=2)
+        # The owner reads Report, the part above off the window.
+        page.evaluate("scrollTo(0, document.querySelectorAll('section')[1].offsetTop + 50)")
+        self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
-        self.draw("mindmap\n  Tomorrow\n", "--sketch", "Q4")
-        self.shows(page, "Tomorrow")
-        self.assertAlmostEqual(self.top(page, "Report"), 50, delta=2)
+        self.draw(f"{tall}  J --> K --> L --> Taller\n", "--part", "Orders")
+        self.shows(page, "Taller")
+        self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
         self.draw(f"{tall}  J --> Last\n", "--part", "Report")
         self.shows(page, "Last")
-        self.assertAlmostEqual(self.top(page, "Report"), 50, delta=2)
+        self.assertAlmostEqual(self.top(page, "Report"), -50, delta=2)
 
     def test_keeps_the_place_in_a_drawing_written_by_hand(self):
         tall = "html\n  <p style='height: 2000px'>Kept</p>\n"
@@ -1177,23 +773,6 @@ class OpenPageTest(SketchCase):
         page.evaluate("$('iframe').checked")
 
         self.assertAlmostEqual(page.evaluate("scrollY"), 1000, delta=60)
-
-    def test_keeps_the_screen_the_owner_is_on(self):
-        page = self.drawn(f"=== Today\n{SHOP}=== Tomorrow\n{SHOP}")
-        self.click(page, "Durand")
-
-        changed = SHOP.replace("3 chairs", "4 chairs")
-        self.draw(f"=== Today\n{changed}=== Tomorrow\n{SHOP}")
-        self.shows(page, "4 chairs")
-        self.assertIn("Durand", self.labels(page))
-
-        self.draw(f"=== Yesterday\n{ORDERS}  text Before\n=== Today\n{SHOP}=== Tomorrow\n{SHOP}")
-        self.shows(page, "Before")
-        self.assertIn("3 chairs", self.labels(page))
-
-        self.draw(f"=== Today\n{ORDERS}  text Last\n")
-        self.shows(page, "Last")
-
 
 class EnlargeTest(SketchCase):
     """A drawing clicked to see it bigger, as the owner moves and zooms it with the mouse."""
@@ -1270,23 +849,6 @@ class EnlargeTest(SketchCase):
 
         self.assertFalse(self.enlarged())
 
-    def test_a_map_can_be_enlarged(self):
-        self.draw(MapTest.ROUND)
-        self.shows(self.page, "Depot")
-
-        self.click_on("Depot")
-
-        self.assertTrue(self.enlarged())
-
-    def test_a_screen_clicked_is_not_enlarged(self):
-        self.draw(SHOP)
-        self.shows(self.page, "Durand")
-
-        self.click_on("Durand")
-
-        self.assertFalse(self.enlarged())
-        self.assertIn("3 chairs", self.labels(self.page))
-
     def test_follows_the_drawing_drawn_again_while_enlarged(self):
         self.click_on("Kept")
 
@@ -1307,48 +869,34 @@ class EnlargeTest(SketchCase):
 
 
 class RemoveTest(SketchCase):
-    """What `sketch remove` takes off the page: Sketches, or a part of the Big picture."""
+    """What `sketch remove` takes off the page: a part of the Big picture."""
 
     def setUp(self):
         super().setUp()
         self.draw("mindmap\n  Prices\n", "--part", "Report")
-        self.draw("mindmap\n  Tonight\n", "--sketch", "Q4")
-        self.draw("mindmap\n  Tomorrow\n", "--sketch", "1a")
-        self.page = self.draw("mindmap\n  Never\n", "--sketch", "Q5").stdout.strip()
+        self.page = self.draw("mindmap\n  Dropped\n", "--part", "Alerts").stdout.strip()
 
     def words(self):
         return self.labels(self.open(self.page)).split()
 
-    def test_one_sketch_or_several(self):
-        self.sketch("remove", str(self.folder), "Q4", "Q5")
-
-        self.assertEqual(self.words(), ["1a", "Tomorrow", "Report", "Prices"])
-
-    def test_all_the_sketches(self):
-        self.sketch("remove", str(self.folder))
+    def test_a_part_of_the_big_picture_that_no_longer_holds(self):
+        self.sketch("remove", str(self.folder), "--part", "Alerts")
 
         self.assertEqual(self.words(), ["Report", "Prices"])
 
-    def test_a_sketch_that_is_not_there_is_an_error_and_the_page_stays(self):
-        result = self.sketch("remove", str(self.folder), "Q4", "Report")
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("no Sketch Report", result.stderr)
-        self.assertIn("Tonight", self.words())
-
-    def test_a_part_of_the_big_picture_that_no_longer_holds(self):
-        self.draw("mindmap\n  Dropped\n", "--part", "Alerts")
-
-        self.sketch("remove", str(self.folder), "--part", "Alerts")
-
-        self.assertEqual(self.words(), ["Q4", "Tonight", "1a", "Tomorrow", "Q5", "Never", "Report", "Prices"])
-
     def test_a_part_that_is_not_there_is_an_error_and_the_page_stays(self):
-        result = self.sketch("remove", str(self.folder), "--part", "Q4")
+        result = self.sketch("remove", str(self.folder), "--part", "Orders")
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no part Q4", result.stderr)
-        self.assertIn("Tonight", self.words())
+        self.assertIn("no part Orders", result.stderr)
+        self.assertIn("Dropped", self.words())
+
+    def test_taking_off_nothing_is_an_error(self):
+        result = self.sketch("remove", str(self.folder))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--part", result.stderr)
+        self.assertIn("Dropped", self.words())
 
 
 class RoundTest(SketchCase):
@@ -1365,7 +913,6 @@ class RoundTest(SketchCase):
         for part in ["Orders", "Report", "Prices"]:
             self.draw(FLOW, "--part", part)
         self.sketch("round", str(self.folder))
-        self.draw(FLOW, "--sketch", "Q4")
         result = self.draw(FLOW, "--part", "Report")
 
         page = self.open(result.stdout.strip())
@@ -1389,8 +936,8 @@ class OpeningTest(SketchCase):
 
         self.sketch("round", str(self.folder), env=self.env)
         first = self.draw(FLOW, env=self.env)
-        self.draw(FLOW, "--sketch", "Q4", env=self.env)
-        self.sketch("remove", str(self.folder), env=self.env)
+        self.draw(FLOW, "--part", "Report", env=self.env)
+        self.sketch("remove", str(self.folder), "--part", "Report", env=self.env)
 
         self.assertEqual(opened.read_text(), first.stdout)
 
@@ -1400,11 +947,12 @@ class OpeningTest(SketchCase):
 
         with ThreadPoolExecutor() as pool:
             part = pool.submit(self.draw, "mindmap\n  Red\n", "--part", "Orders", env=self.env)
-            pool.submit(self.draw, "mindmap\n  Blue\n", "--sketch", "Q4", env=self.env)
+            pool.submit(self.draw, "mindmap\n  Blue\n", "--part", "Report", env=self.env)
 
         self.assertEqual(opened.read_text(), part.result().stdout)
         words = self.labels(self.open(part.result().stdout.strip())).split()
-        self.assertEqual(words, ["Q4", "Blue", "Orders", "Red"])
+        # Whichever was quicker is on top.
+        self.assertCountEqual(words, ["Report", "Blue", "Orders", "Red"])
 
     def test_says_when_the_page_cannot_be_opened_and_exits_without_an_error(self):
         program(self.bin / "xdg-open", "exit 3")
@@ -1509,6 +1057,40 @@ class BrokenTest(SketchCase):
         self.assertIn("Last", self.labels(page))
 
 
+class GoneTest(SketchCase):
+    """What the page no longer has: Sketches, screens, maps and the hand-drawn look."""
+
+    def test_a_sketch_is_refused_and_the_page_stays(self):
+        self.refused("table\n  Client | Amount\n  Martin | 310 €\n", "Sketches are gone", "--sketch", "Q4")
+
+    def test_screens_popups_and_maps_are_no_kinds_of_drawing(self):
+        for kind, text in {
+            "screen": "screen Orders\n  text 2 orders\n",
+            "popup": "popup New order\n  text For which client?\n",
+            "map": "map Deliveries\n  point Depot: 10 5\n",
+        }.items():
+            with self.subTest(kind):
+                self.refused(text, f'no kind of drawing "{kind}"')
+
+    def test_the_help_names_no_screen_popup_or_map(self):
+        help = self.sketch("--help").stdout + self.sketch("draw", "--help").stdout
+
+        self.assertEqual(re.findall(r"(?i)\bscreens?\b|\bpopups?\b|(?<!mind )\bmaps?\b|--sketch", help), [])
+
+    def test_a_diagram_and_its_figure_are_drawn_clean(self):
+        page = self.drawn(f"{FLOW}===\nmindmap\n  root((Report))\n    Prices\n")
+
+        rough = page.evaluate(
+            "$$('figure, figure *').filter(e => getComputedStyle(e).filter != 'none'"
+            "  || e.matches('[class*=rough]')).map(e => e.tagName)"
+        )
+        self.assertEqual(rough, [])
+        radii = page.evaluate("$$('figure').map(f => getComputedStyle(f).borderRadius)")
+        self.assertEqual(len(radii), 2)
+        for radius in radii:
+            self.assertRegex(radius, r"^\d+px$")
+
+
 class MermaidCopyTest(SketchCase):
     def test_draws_without_network_once_the_copy_is_there(self):
         self.draw(FLOW)
@@ -1565,7 +1147,7 @@ class HelpTest(SketchCase):
         self.assertEqual(
             captions,
             ["A flow", "A timeline", "A state machine", "A mind map", "A chart", "Shares"]
-            + ["A table", "A map", "A terminal", "Screens", "A rule to try", "By hand"],
+            + ["A table", "A rule to try", "A terminal", "By hand"],
         )
         self.assertEqual(page.evaluate("$$('input[readonly]').map(i => i.value)"), ["108.00 €"])
         self.assertIn("40 left", page.evaluate("$('iframe').contentDocument.body.innerText"))

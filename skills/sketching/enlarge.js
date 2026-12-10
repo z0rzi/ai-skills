@@ -1,9 +1,9 @@
-// A diagram or a map, clicked, is enlarged over the page: dragged to move it, zoomed with the wheel
-// around the pointer, closed with Esc. Screens and drawings written by hand are not: clicks are theirs.
+// A Mermaid diagram, clicked, is enlarged over the page: dragged to move it, zoomed with the wheel
+// around the pointer, closed with Esc. Tables and drawings written by hand are not: clicks are theirs.
 
-var ENLARGES = '.fig > div:has(> svg[id^=drawing]), .fig .map';
+var ENLARGES = '.fig > div:has(> svg[id^=drawing])';
 // What is drawn at its own size in a drawing, from which the enlarged copy takes its width.
-var DRAWN = 'svg[id^=drawing], .ground';
+var DRAWN = 'svg[id^=drawing]';
 // A small drawing fills the window up to this zoom at first.
 var FIRST_ZOOM_MAX = 3;
 var ZOOM_MIN = .2, ZOOM_MAX = 20;

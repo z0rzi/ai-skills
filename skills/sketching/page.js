@@ -42,7 +42,7 @@ function load() {
 }
 
 // What draws each kind, from its text and the figure it takes the place of. The other kinds are Mermaid's.
-var KINDS = { screen: screens, popup: screens, table: table, map: map, terminal: terminal, html: html };
+var KINDS = { table: table, terminal: terminal, html: html };
 
 async function drawIn(box, text, before) {
   var { mark, words } = readMark(text), kind = words.split(' ', 1)[0];
@@ -52,8 +52,11 @@ async function drawIn(box, text, before) {
   }
   // Mermaid does not know the mark in front of its text.
   text = text.slice(text.indexOf(words));
-  // Drawn by hand, the boxes of a mind map are pale, with words made for a dark box.
-  if (mermaid.detectType(text) === 'mindmap') text += '\n%%{init: {"look": "classic"}}%%';
+  try {
+    mermaid.detectType(text);
+  } catch (e) {
+    throw new Error('no kind of drawing "' + kind + '": sketch --help lists them');
+  }
   box.innerHTML = (await mermaid.render('drawing' + drawn++, text)).svg;
   var labels = $$('text, foreignObject', box);
   if (!labels.length) throw new Error('nothing is drawn');
@@ -66,7 +69,7 @@ async function drawIn(box, text, before) {
 
 // Marks what has this label in a Mermaid diagram: its box, or the label alone when it has none.
 function showUndecided(label) {
-  var box = label.closest('.node, .rough-node, .timeline-node');
+  var box = label.closest('.node, .timeline-node');
   // A class or a table has a label for each of its lines, after its name.
   if (box && $('text, foreignObject', box) !== label) box = null;
   if (!box && label.matches('rect:is(.actor, .note) + text')) box = label.parentElement;
@@ -120,8 +123,6 @@ async function draw() {
     suppressErrorRendering: true,
     theme: 'base',
     themeVariables: colours,
-    look: 'handDrawn',
-    handDrawnSeed: 1,
   });
   for (var place of content) shown.push(await sectionOf(place, colours, wrong));
   // A section that stays is never taken off the page: the browser would lose the owner's place.

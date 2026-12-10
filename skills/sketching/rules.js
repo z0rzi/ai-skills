@@ -1,4 +1,4 @@
-// The script of a screen or a table, for the rule being decided: it runs again each time the owner types.
+// The script of a table, for the rule being decided: it runs again each time the owner types.
 
 // A field the owner types in, named `name`, with the words it is drawn with.
 function fieldOf(name, words) {
@@ -32,7 +32,7 @@ function textUnder(line) {
   return line.under.map(function (under) { return under.text + '\n' + textUnder(under); }).join('');
 }
 
-// `field` in the script has the fields of `part`, a screen or a table, by name. Those it writes are its results.
+// `field` in the script has the fields of `part`, a table, by name. Those it writes are its results.
 function followRule(part, script) {
   linesUnder(script);
   var language = script.rest;
