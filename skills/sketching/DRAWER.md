@@ -61,6 +61,9 @@ In every form:
   whatever the grilling's sort makes a question, as long as the user has not answered it, and a
   note they have questioned. The rest is drawn as decided, the other notes included.
 - **🤖** opens every line of code the AI decided, by the story's rule.
+- **What the last answers changed** shows what it was before, for the user to start reading
+  there: `- ` and `+ ` lines in code; elsewhere the old value beside the new one, as a "Was"
+  column in a table, `<s>` in a mockup, "3 days (was 7)" in a label.
 - **A change to an existing app** shows it as it is today, with what is new marked `+` in the
   kinds that take it.
 - **Emojis** tell what each box of a diagram or a mockup is before it is read: 👤 the client,
@@ -69,7 +72,8 @@ In every form:
 ## The questions of the round
 
 Each question of the round that `sketching` gives a section has its own, drawn with
-`--asking Q<n>`: one blue section per question. A question such as a name to choose has none.
+`--asking Q<n>`: one blue section per question. A question with nothing a drawing can show, such
+as a name to choose, has none.
 The section explains the question from the angle its text lacks: a question worded as a rule
 gets the cases, in a table; one worded through cases gets the rule. Its options differ by a hole
 `[❓ 3 · 7 days]`, or show as `- ` and `+ ` lines, or as drawings side by side when they differ

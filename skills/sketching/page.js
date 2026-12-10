@@ -117,11 +117,16 @@ function numbered(number, words) {
   return '<b class="number">' + number + '</b> ' + esc(words);
 }
 
+// The title of a heading, in the story and over its sections. Lines and sections under no heading have none.
+function titleOf(heading) {
+  return heading === null ? '' : '<h2>' + esc(heading) + '</h2>';
+}
+
 // The story, from its headings with their lines, each line tied to the section of its number when there is one.
 // Drawn again only when it changes.
 function storyOf(told, byNumber) {
   var html = told.map(function (heading) {
-    return (heading.heading === null ? '' : '<h2>' + esc(heading.heading) + '</h2>') + heading.lines.map(function (line) {
+    return titleOf(heading.heading) + heading.lines.map(function (line) {
       var section = byNumber[line.number], marks = marksOf(section), words = numbered(line.number, line.text);
       if (section) words = '<a href="#section-' + line.number + '">' + words + '</a>';
       return '<div class="line ' + marks.classes + '">' + words + marks.questions + '</div>';
@@ -154,7 +159,7 @@ function headingsOf(content) {
 function headingOf(heading) {
   var key = JSON.stringify(heading), made = headingBoxes[key];
   if (!made) {
-    made = headingBoxes[key] = el('div', 'heading', heading === null ? '' : '<h2>' + esc(heading) + '</h2>');
+    made = headingBoxes[key] = el('div', 'heading', titleOf(heading));
     made.appendChild(el('div', 'sections'));
   }
   return made;

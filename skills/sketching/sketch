@@ -221,6 +221,15 @@ def refuse_retired(numbers, content):
         raise Refused(f"{retired[0]} is retired: its section was removed, and its number with it")
 
 
+def sections_on_page(numbers, content):
+    """The sections of `numbers`, refused unless each is on the page."""
+    sections = {section["number"]: section for section in content["sections"]}
+    for missing in numbers:
+        if missing not in sections:
+            raise Refused(f"no section {missing} on the page")
+    return [sections[found] for found in numbers]
+
+
 def put(section, sections):
     """Puts `section` among `sections`, over the one with its number if there is one. The questions
     that one serves stay until the round ends."""
@@ -327,9 +336,8 @@ def command_remove(args):
             content["story"] = None
             return
         gone = number(args.section)
+        sections_on_page([gone], content)
         sections = content["sections"]
-        if gone not in [section["number"] for section in sections]:
-            raise Refused(f"no section {gone} on the page")
         sections[:] = [section for section in sections if section["number"] != gone]
         content["retired"].append(gone)
 
@@ -337,12 +345,8 @@ def command_remove(args):
 def command_redrawing(args):
     numbers = [number(words) for words in args.numbers]
     with Page(args.folder).edit() as content:
-        sections = {section["number"]: section for section in content["sections"]}
-        for marked in numbers:
-            if marked not in sections:
-                raise Refused(f"no section {marked} on the page")
-        for marked in numbers:
-            sections[marked]["redrawing"] = True
+        for section in sections_on_page(numbers, content):
+            section["redrawing"] = True
 
 
 def command_round(args):

@@ -26,7 +26,8 @@ function frameHead() {
 }
 
 // `checked` of the frame settles once it is on the page, on what is wrong with the drawing.
-// Until then it takes as much room as the figure `before`: a page that gets shorter loses the owner's place.
+// Until then it takes as much room as the figure `before`: when the page gets shorter than where the owner
+// is scrolled, the browser scrolls them back, and place.js cannot put them back where they were.
 function html(text, before) {
   var box = el('div'), frame = el('iframe');
   if (before) box.style.minHeight = before.offsetHeight + 'px';

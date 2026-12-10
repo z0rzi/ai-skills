@@ -55,10 +55,10 @@ follow it."
 
 - **The first round always starts one**, which draws what the Ticket, the brainstorm or the user's
   request already settled, the open decisions as holes.
-- **After that, a round starts one when one of its questions changes what happens over time, on
-  a screen or between several parts**, for that question to get its blue section, **or when the
-  last answers changed the Big picture** or asked to see a question. Each drawer reads the whole
-  conversation again.
+- **After that, a round starts one when one of its questions has something a drawing can show**:
+  a rule, a calculation, a screen, a flow between parts, for each such question to get its blue
+  section; **or when the last answers changed the Big picture** or asked to see a question. Each
+  drawer reads the whole conversation again.
 - **One runs at a time**, and each is a new fork: an older one knows nothing said since it
   started. When a drawer is due while one is running, it waits for that one's report, even if the
   Stop hook asks for it, and starts after a `sketch round`.
@@ -72,16 +72,22 @@ being redrawn.
 
 ## The recap
 
-**The recap waits for the last drawing.** When the frontier is empty while a drawer is running, or
-the last answers changed the Big picture, start the drawer that is due, then end the turn on one
-line: the recap comes after the drawing. The report wakes you. Sort it, and recap once the
-frontier is empty again and no drawer is due.
+**The recap goes out as soon as the frontier is empty**, even while a drawer is running. Send it as
+a round is sent, ending on the `👀 **Big picture**` line when the last answers changed the Big
+picture, that line naming the sections still to redraw. The page shows each section the drawer
+has started on as "being redrawn", so the user does not take it as final.
+
+**A report that lands after the recap** is sorted as usual. When the sort turns a choice the
+drawer made up into a question or a note, the recap no longer stands: unlike a round, it does not
+stay as it is. Ask that question or note in a round at once, and give the recap again once it is
+answered. A choice the sort writes in the log goes to the user in one line, as a left-out decision
+added to the recap.
 
 **The recap in the terminal stays complete**, as `grilling` writes it, every left-out decision
 of the log included, though the page shows them as 🤖 lines: the recap is what stays in the
 conversation and in your context. One yes covers the recap and the page, so ask for both. A "no"
-to a line of the page puts that decision back on the frontier, and the Big picture is redrawn
-with the new answer before a new recap.
+to a line of the page puts that decision back on the frontier, as a "no" to a line of the recap
+does.
 
 ## Back to text
 
