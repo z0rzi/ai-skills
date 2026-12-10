@@ -472,6 +472,24 @@ class TableTest(SketchCase):
         )
         self.assertEqual(cells, ["DISCOUNT", "10 %", "Martin", "5 %", "20 %"])
 
+    def test_a_table_wider_than_its_section_scrolls_inside_its_figure(self):
+        page = self.drawn("table\n  Client | Note\n  Durand | " + "already_present_in_the_database_" * 4 + "\n")
+        page.send("Emulation.setDeviceMetricsOverride", width=600, height=800, deviceScaleFactor=1, mobile=False)
+
+        # What shows right of the figure, at the height of the widest cell: just past its border, and at the
+        # window's edge.
+        figure, cell, seen = page.evaluate(
+            "(() => { var figure = $('figure').getBoundingClientRect(), cell = $$('td').at(-1).getBoundingClientRect();"
+            "  var y = cell.top + cell.height / 2;"
+            "  return [figure.toJSON(), cell.toJSON(), [figure.right + 2, figure.right + 12, 595].map(x => document.elementFromPoint(x, y)?.tagName)]; })()"
+        )
+        page.evaluate("$$('td').at(-1).scrollIntoView({inline: 'end'})")
+        scrolled_to_its_end = page.evaluate("$$('td').at(-1).getBoundingClientRect().right")
+
+        self.assertGreater(cell["right"], figure["right"])
+        self.assertNotIn("TD", seen)
+        self.assertLess(scrolled_to_its_end, figure["right"])
+
 
 class ChartTest(SketchCase):
     """Charts are Mermaid's."""
@@ -778,6 +796,24 @@ class CodeTest(SketchCase):
         self.assertEqual(max(removed[:3]), removed[0])
         self.assertEqual(max(added[:3]), added[1])
 
+    def test_scrolled_sideways_to_its_end_a_removed_or_added_line_is_coloured_up_to_its_last_character(self):
+        page = self.drawn("code\n  - wait()\n  + " + "remind(after=7) and " * 8 + "stop()\n  ship(today)\n")
+        page.send("Emulation.setDeviceMetricsOverride", width=600, height=800, deviceScaleFactor=1, mobile=False)
+
+        box, lines = page.evaluate(
+            "(() => { var box = $('.code'); box.scrollLeft = box.scrollWidth;"
+            "  var r = box.getBoundingClientRect(), right = r.left + box.clientWidth;"
+            "  return [{scrolled: box.scrollLeft, right: right}, $$('.drawings [data-line]').map(l =>"
+            "    [l.getBoundingClientRect().right, $('.src', l).getBoundingClientRect().right])]; })()"
+        )
+
+        self.assertGreater(box["scrolled"], 0)
+        (removed, _), (added, last), _ = lines
+        self.assertGreaterEqual(added, last)
+        # The box is scrolled by whole pixels.
+        self.assertGreaterEqual(added, box["right"] - 1)
+        self.assertEqual(removed, added)
+
 
 class LineNumbersTest(SketchCase):
     """Lines numbered <section>.<line>, so that the owner can answer "4.3 no"."""
@@ -1067,18 +1103,26 @@ class MockupTest(SketchCase):
 
 
 class SideBySideTest(SketchCase):
+    """The drawings of a section, side by side while each has room for a line of code, as sections."""
+
+    THREE = "".join(f"=== {name}\ncode\n  + total = price - discount  # {name}\n" for name in ["a", "b", "c"])
+
+    def figures(self, page, width):
+        """Where each drawing is, in a window `width` wide."""
+        page.send("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+        return page.evaluate(
+            "$$('figure').map(f => { var r = f.getBoundingClientRect();"
+            "  return {text: f.innerText, left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width}; })"
+        )
+
     def test_drawings_given_together_are_side_by_side_under_their_captions(self):
         page = self.drawn(
             "=== Before tax\nflowchart LR\n  A[100] --> B[90]\n"
             "=== After tax\nflowchart LR\n  A[120] --> B[108]\n"
         )
 
-        boxes = page.evaluate(
-            "[...document.querySelectorAll('figure')].map(f => {"
-            "  var r = f.getBoundingClientRect();"
-            "  return {text: f.innerText, left: r.left, right: r.right, top: r.top}; })"
-        )
-        before, after = boxes
+        before, after = self.figures(page, 1600)
+
         self.assertIn("Before tax", before["text"])
         self.assertIn("90", before["text"])
         self.assertIn("After tax", after["text"])
@@ -1086,14 +1130,29 @@ class SideBySideTest(SketchCase):
         self.assertEqual(before["top"], after["top"])
         self.assertLess(before["right"], after["left"])
 
-    def test_three_drawings_and_no_caption(self):
-        page = self.drawn("===\nmindmap\n  Red\n===\nmindmap\n  Green\n===\nmindmap\n  Blue\n")
+    def test_drawings_with_no_room_for_a_line_of_code_beside_each_other_each_have_a_row(self):
+        # Section 2 beside section 1, under the same heading: half the window, as the owner saw it.
+        self.draw(STORY, "--story")
+        self.draw(FLOW, "--section", "1", "Discount")
+        page = self.open(self.draw(self.THREE, "--section", "2", "Rounding").stdout.strip())
 
-        tops = page.evaluate(
-            "[...document.querySelectorAll('figure')].map(f => f.getBoundingClientRect().top)"
-        )
-        self.assertEqual(len(tops), 3)
-        self.assertEqual(len(set(tops)), 1)
+        _, *three = self.figures(page, 1600)
+
+        for upper, lower in zip(three, three[1:]):
+            self.assertGreaterEqual(lower["top"], upper["bottom"])
+        for figure in three:
+            self.assertGreaterEqual(figure["width"], 34 * 16)
+
+    def test_two_drawings_that_have_room_sit_side_by_side_and_the_third_goes_below(self):
+        page = self.drawn(self.THREE)
+
+        first, second, third = self.figures(page, 1600)
+
+        self.assertEqual(first["top"], second["top"])
+        self.assertLess(first["right"], second["left"])
+        self.assertGreaterEqual(third["top"], first["bottom"])
+        for figure in first, second:
+            self.assertGreaterEqual(figure["width"], 34 * 16)
 
 
 class PlaceTest(SketchCase):
