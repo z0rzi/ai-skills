@@ -103,13 +103,15 @@ async function figures(section, before, wrong) {
   return made;
 }
 
-// The marks of a section, on it and on its line of the story: changed since the round started, and the
-// questions of the round it serves.
+// The marks of a section, on it and on its line of the story, in words: the questions of the round it serves,
+// and whether it was drawn since the round started, "new" when its number was not on the page then. A page
+// that has had no round yet says neither.
 function marksOf(section) {
-  var asking = section ? section.asking : [];
+  var asking = section ? section.asking : [], since = '';
+  if (section && section.changed && content.round) since = content.round.includes(section.number) ? 'changed' : 'new';
   return {
-    classes: [section && section.changed && 'changed', asking.length && 'asking'].filter(Boolean).join(' '),
     questions: asking.length ? ' <span class="questions">' + asking.map(esc).join(' ') + '</span>' : '',
+    since: since && ' <span class="since">' + since + '</span>',
   };
 }
 
@@ -129,7 +131,7 @@ function storyOf(told, byNumber) {
     return titleOf(heading.heading) + heading.lines.map(function (line) {
       var section = byNumber[line.number], marks = marksOf(section), words = numbered(line.number, line.text);
       if (section) words = '<a href="#section-' + line.number + '">' + words + '</a>';
-      return '<div class="line ' + marks.classes + '">' + words + marks.questions + '</div>';
+      return '<div class="line">' + words + marks.questions + marks.since + '</div>';
     }).join('');
   }).join('');
   if (story.from !== html) story.innerHTML = story.from = html;
@@ -173,7 +175,7 @@ function headingOf(heading) {
 async function sectionOf(section, colours, wrong, redrawn) {
   var made = sections[section.number], drawnFrom = JSON.stringify([section.title, section.drawings]);
   if (!made) {
-    made = sections[section.number] = el('section', '', '<div class="title"><h3></h3></div>');
+    made = sections[section.number] = el('section', '', '<div class="title"></div>');
     made.id = 'section-' + section.number;
     made.number = section.number;
     made.drawings = el('div', 'drawings');
@@ -183,15 +185,15 @@ async function sectionOf(section, colours, wrong, redrawn) {
   }
   if (made.drawnFrom !== drawnFrom) redrawn.push(section.number);
   made.drawnFrom = drawnFrom;
-  var marks = marksOf(section), title = numbered(section.number, section.title) + marks.questions;
-  if (made.titled !== title) $('h3', made).innerHTML = made.titled = title;
+  var marks = marksOf(section), title = '<h3>' + numbered(section.number, section.title) + marks.questions + '</h3>' + marks.since;
+  if (made.titled !== title) $('.title', made).innerHTML = made.titled = title;
   var from = JSON.stringify([section.drawings, colours]);
   if (made.from !== from) {
     var box = made.drawings;
     box.replaceChildren(box.firstChild, ...await figures(section, $$('figure', box), wrong));
     made.from = from;
   }
-  made.className = marks.classes + (section.redrawing ? ' redrawing' : '');
+  made.className = section.redrawing ? 'redrawing' : '';
   return made;
 }
 

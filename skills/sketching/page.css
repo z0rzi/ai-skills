@@ -2,7 +2,7 @@
 /* The page of `sketch`, over explain-me's base styles. */
 /* The owner's place is held by the page itself (place.js): the browser's way would fight it. */
 * { overflow-anchor: none }
-main { max-width: none; padding: 8px 24px; --yellow: #eab308 }
+main { max-width: none; padding: 8px 24px }
 /* The story: a line per decision, under its headings. */
 .story { padding: 8px 0 }
 .story h2 { margin: 16px 0 4px; padding: 0; border: 0; font-size: 1.15rem }
@@ -16,7 +16,7 @@ main { max-width: none; padding: 8px 24px; --yellow: #eab308 }
 .heading:not(:has(> h2)):not(.story + *, :first-child) { margin-top: 32px; border-top: 1px solid var(--line) }
 .sections { display: flex; flex-wrap: wrap; gap: 0 32px; align-items: start }
 section { flex: 1 1 34em; min-width: 0; padding: 16px 0 }
-.title { padding-bottom: 12px }
+.title { display: flex; align-items: baseline; gap: 12px; padding-bottom: 12px }
 .title > h3 { margin: 0 }
 /* As the owner scrolls, the heading stays at the top of the window while any of its sections is on screen, and
    the title of each section right under it while that section is, over what scrolls under them. A section
@@ -25,13 +25,13 @@ section { flex: 1 1 34em; min-width: 0; padding: 16px 0 }
 .heading > h2 { top: 0; z-index: 3 }
 .title { top: var(--heading, 0px); z-index: 2 }
 section { scroll-margin-top: var(--heading, 0px) }
-/* What the last answers changed, as if gone over with a highlighter. */
-.changed > .title > h3, .line.changed { width: fit-content; padding: 0 8px; background: color-mix(in srgb, var(--yellow) 40%, transparent) }
-.changed figure.fig { border-color: var(--yellow) }
-/* What the questions asked now are about, with their numbers. */
-section.asking { padding-left: 12px }
-.asking { border-left: 4px solid var(--c1) }
-.questions { margin-left: 8px; padding: 0 6px; border-radius: 6px; background: var(--c1); color: var(--bg); font-size: .85em; font-weight: 700 }
+/* The marks of a section and of its story line are words, in no colour: colour is for what a drawing is. The
+   questions asked now that it is about, by number; and "changed" or "new" since the round started, at the top
+   right of the section and after its story line. */
+.questions { margin-left: 8px; padding: 0 6px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: .85em; font-weight: 700 }
+.since { padding: 0 6px; border: 1px solid var(--muted); border-radius: 6px; color: var(--muted); font-size: .8em; font-weight: 600 }
+.title > .since { margin-left: auto }
+.line > .since { margin-left: 8px }
 /* The drawings of a section, side by side while each has room for a line of code, as sections. */
 .drawings { position: relative; display: flex; flex-wrap: wrap; gap: 24px; align-items: start }
 /* A section being redrawn: its last drawings, faded, with what is happening over them. */

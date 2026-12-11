@@ -110,7 +110,8 @@ class Page:
     `retired` with the sections removed. The story is a list of headings, each with its lines; the
     first has no heading when lines come before any. A section is `changed` when it was drawn since
     the round started, `asking` holds the questions of the round it serves, and it is `redrawing` from
-    `sketch redrawing` until it is drawn again.
+    `sketch redrawing` until it is drawn again. Once a round has started on the page, `round` holds the
+    numbers of the sections on it then: a section drawn since is new when its number is not there.
     """
 
     CONTENT = "content = "
@@ -350,10 +351,15 @@ def command_redrawing(args):
 
 
 def command_round(args):
-    with Page(args.folder).edit() as content:
+    page = Page(args.folder)
+    with page.edit() as content:
+        # A round before the first drawing is none of the page's: what it draws then is neither changed nor new.
+        if not page.file.exists():
+            return
         for section in content["sections"]:
             section["changed"] = False
             section["asking"] = []
+        content["round"] = [section["number"] for section in content["sections"]]
 
 
 def command_delete(args):
@@ -545,8 +551,9 @@ Marks sections as being redrawn: each shows so over its last drawing until it is
 """
 
 HELP_ROUND = """\
-Starts a new round: from now on, the sections that get drawn are marked as changed, and
-the marks of the last round leave, those of the questions asked too.
+Starts a new round: from now on, a section that gets drawn says "changed", or "new" when its
+number is not on the page now, and the words of the last round leave, the questions asked too.
+Until the first round, no section says either.
 """
 
 HELP_DELETE = """\

@@ -464,14 +464,13 @@ class TableTest(SketchCase):
     def test_a_table_written_as_markdown_is_an_error(self):
         self.refused("table\n  | Client |\n  |---|\n", 'starts with "|"')
 
-    def test_what_is_new_is_highlighted_unlike_what_the_last_answers_changed(self):
+    def test_rows_and_columns_marked_new_with_a_plus_are_highlighted(self):
         page = self.drawn("table\n  Client | + Discount | Margin\n  Durand | 10 % | 30 %\n  + Martin | 5 % | 20 %\n")
 
-        new, plain, changed = page.evaluate(
-            "['Martin', 'Durand', '1 Orders'].map(words => getComputedStyle("
-            "  $$('section .title > h3, td').find(e => e.innerText == words)).backgroundColor)"
+        new, plain = page.evaluate(
+            "['Martin', 'Durand'].map(words => getComputedStyle($$('td').find(e => e.innerText == words)).backgroundColor)"
         )
-        self.assertEqual(len({new, plain, changed}), 3)
+        self.assertNotEqual(new, plain)
         cells = page.evaluate(
             f"$$('th, td').filter(e => getComputedStyle(e).backgroundColor == {new!r}).map(e => e.innerText)"
         )
@@ -1934,18 +1933,18 @@ class RemoveTest(SketchCase):
 
 
 class MarksTest(SketchCase):
-    """Yellow on what the last answers changed, blue on what the questions asked now are about."""
+    """Words on what was drawn since the last round, "changed" or "new", and the questions asked now, by number."""
 
-    # The story lines and section titles the owner sees marked in `colour`: yellow behind the words, or a
-    # blue bar on the left.
-    MARKED = """(colour => {
-        var hue = c => { var [r, g, b] = c.match(/[\\d.]+/g).map(Number);
-          return b > r && b > g ? 'blue' : r > b && g > b ? 'yellow' : 'none'; };
-        return $$('section, .story .line').filter(e => {
-          var title = e.matches('section') ? $('h3', e) : e, style = getComputedStyle(e);
-          return colour == 'yellow' ? hue(getComputedStyle(title).backgroundColor) == 'yellow'
-            : style.borderLeftStyle != 'none' && hue(style.borderLeftColor) == 'blue';
-        }).map(e => (e.matches('section') ? $('h3', e) : e).innerText);
+    # What the owner reads on each story line and section title, from the top of the page down.
+    READ = """$$('.story .line, section > .title').map(e => e.innerText.replace(/\\s+/g, ' ').trim())"""
+    # How each story line and section looks, word for word what a mark could change: the colours and borders
+    # of the line, of the section, of its title and of its figures.
+    LOOKS = """$$('.story .line, section').map(e => {
+        var title = e.matches('section') ? $('.title', e) : e;
+        return [e, title, $('h3', e), ...$$('figure', e)].filter(Boolean).map(part => {
+            var s = getComputedStyle(part);
+            return [s.color, s.backgroundColor, s.borderLeftStyle, s.borderLeftColor, s.borderTopColor, s.paddingLeft].join();
+        });
     })"""
 
     def setUp(self):
@@ -1953,37 +1952,90 @@ class MarksTest(SketchCase):
         self.sketch("round", str(self.folder))
         for number, title in enumerate(["Orders", "Report", "Prices"], 1):
             self.draw(FLOW, "--section", str(number), title)
-        self.page = self.draw("1 Orders by mail\n2 Report weekly\n3 Prices in euros\n", "--story").stdout.strip()
+        story = "1 Orders by mail\n2 Report weekly\n3 Prices in euros\n4 Paid by card\n"
+        self.page = self.draw(story, "--story").stdout.strip()
         self.sketch("round", str(self.folder))
 
-    def marked(self, colour):
-        return self.open(self.page).evaluate(f"{self.MARKED}({colour!r})")
+    def read(self, page=None):
+        """What the owner reads on each story line and section title of `page`, or of the page of the tests."""
+        return self.open(page or self.page).evaluate(self.READ)
 
-    def test_a_section_drawn_since_the_round_started_and_its_line_are_yellow_until_the_next_round(self):
+    def test_a_section_drawn_again_after_a_round_and_its_line_say_changed_until_the_next_round(self):
         self.draw(FLOW, "--section", "2", "Report")
 
-        self.assertEqual(self.marked("yellow"), ["2 Report weekly", "2 Report"])
-        self.assertEqual(self.marked("blue"), [])
+        self.assertEqual(
+            self.read(),
+            ["1 Orders by mail", "2 Report weekly changed", "3 Prices in euros", "4 Paid by card"]
+            + ["1 Orders", "2 Report changed", "3 Prices"],
+        )
+        self.sketch("round", str(self.folder))
+        self.assertNotIn("changed", " ".join(self.read()))
+
+    def test_a_section_whose_number_was_not_on_the_page_at_the_round_says_new_and_then_changed(self):
+        self.draw(FLOW, "--section", "4", "Cards")
+
+        self.assertEqual(self.read()[3:], ["4 Paid by card new", "1 Orders", "2 Report", "3 Prices", "4 Cards new"])
 
         self.sketch("round", str(self.folder))
-        self.assertEqual(self.marked("yellow"), [])
+        self.assertEqual(self.read()[3:], ["4 Paid by card", "1 Orders", "2 Report", "3 Prices", "4 Cards"])
+        self.draw(FLOW, "--section", "4", "Cards")
+        self.assertEqual(self.read()[-1], "4 Cards changed")
 
-    def test_a_title_inside_a_drawing_of_a_changed_section_is_not_marked(self):
-        self.draw("code Discount rule\n  total = price\n", "--section", "2", "Report")
+    def test_the_word_is_at_the_top_right_of_its_section(self):
+        self.draw(FLOW, "--section", "2", "Report")
 
-        colour = self.open(self.page).evaluate(
-            "getComputedStyle($$('.drawings *').find(e => e.innerText == 'Discount rule')).backgroundColor"
+        word, section, title = self.open(self.page).evaluate(
+            "(s => [$$('*', $('.title', s)).find(e => e.innerText == 'changed'), s, $('h3', s)]"
+            "  .map(e => e.getBoundingClientRect().toJSON()))"
+            f"({SECTION}('Report'))"
         )
-        self.assertEqual(colour, "rgba(0, 0, 0, 0)")
+        self.assertAlmostEqual(word["right"], section["right"], delta=2)
+        self.assertGreater(word["left"], title["right"])
+        self.assertLess(abs((word["top"] + word["bottom"]) / 2 - (title["top"] + title["bottom"]) / 2), title["height"] / 2)
 
-    def test_a_section_asked_about_and_its_line_are_blue_with_the_questions_until_the_next_round(self):
+    def test_a_page_that_has_had_no_round_yet_says_neither(self):
+        fresh = self.folder / "fresh"
+        self.sketch("draw", str(fresh), "--section", "1", "Orders", input=FLOW)
+        drawn = self.sketch("draw", str(fresh), "--section", "1", "Orders", input=FLOW)
+        self.sketch("draw", str(fresh), "--story", input="1 Orders by mail\n")
+
+        self.assertEqual(self.read(drawn.stdout.strip()), ["1 Orders by mail", "1 Orders"])
+
+    def test_a_round_before_the_page_is_drawn_is_no_round_of_the_page(self):
+        fresh = self.folder / "fresh"
+        fresh.mkdir()
+        self.sketch("round", str(fresh))
+        drawn = self.sketch("draw", str(fresh), "--section", "1", "Orders", input=FLOW)
+
+        self.assertEqual(self.read(drawn.stdout.strip()), ["1 Orders"])
+
+    def test_nothing_takes_a_colour_for_being_changed_new_or_asked(self):
+        plain = self.open(self.page).evaluate(self.LOOKS)
+
+        self.draw(FLOW, "--section", "1", "Orders")
+        self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
+        self.draw(FLOW, "--section", "4", "Cards")
+
+        page = self.open(self.page)
+        self.assertEqual(
+            page.evaluate(self.READ),
+            ["1 Orders by mail changed", "2 Report weekly", "3 Prices in euros Q7 changed", "4 Paid by card new"]
+            + ["1 Orders changed", "2 Report", "3 Prices Q7 changed", "4 Cards new"],
+        )
+        looks = page.evaluate(self.LOOKS)
+        self.assertEqual(looks[:4], plain[:4])
+        # Every section looks as section 2 did before, unmarked: section 4 was not on the page then.
+        unmarked = plain[5]
+        self.assertEqual(looks[4:], [unmarked] * 4)
+
+    def test_a_section_asked_about_and_its_line_show_the_questions_until_the_next_round(self):
         result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7", "Q8")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.marked("blue"), ["3 Prices in euros Q7 Q8", "3 Prices Q7 Q8"])
+        read = self.read()
+        self.assertEqual([read[2], read[-1]], ["3 Prices in euros Q7 Q8 changed", "3 Prices Q7 Q8 changed"])
 
         self.sketch("round", str(self.folder))
-        self.assertEqual(self.marked("blue"), [])
         self.assertNotIn("Q7", self.labels(self.open(self.page)))
 
     def test_a_section_drawn_again_keeps_the_questions_of_the_round(self):
@@ -1991,21 +2043,21 @@ class MarksTest(SketchCase):
         self.draw(FLOW, "--section", "3", "Prices")
         self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q9", "Q7")
 
-        self.assertEqual(self.marked("blue"), ["3 Prices in euros Q7 Q9", "3 Prices Q7 Q9"])
+        self.assertEqual(self.read()[-1], "3 Prices Q7 Q9 changed")
 
     def test_a_question_is_a_q_and_its_number(self):
         result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "seven")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn('"seven"', result.stderr)
-        self.assertEqual(self.marked("blue"), [])
+        self.assertEqual(self.read()[-1], "3 Prices")
 
     def test_only_a_section_is_asked_about(self):
         result = self.draw("3 Prices in euros\n", "--story", "--asking", "Q7")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("--asking", result.stderr)
-        self.assertEqual(self.marked("blue"), [])
+        self.assertEqual(self.read()[2], "3 Prices in euros")
 
 
 class OpeningTest(SketchCase):
