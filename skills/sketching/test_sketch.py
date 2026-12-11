@@ -1906,8 +1906,12 @@ class KeysTest(SketchCase):
 
     # Wide enough to scroll sideways in a window 600 pixels wide.
     WIDE_CODE = "code\n  " + "remind(after=7) and " * 8 + "stop()\n  ship(today)\n"
+    # Wide enough to scroll sideways for seconds.
+    LONG_CODE = "code\n  " + "remind(after=7) and " * 300 + "stop()\n"
     # The boxes that scroll sideways, in the order of the page.
     SIDEWAYS = "$$('.code, .table, .scatter')"
+    # Where the page is scrolled down, and how far each box that scrolls sideways is.
+    POSITION = f"[scrollY, {SIDEWAYS}.map(box => box.scrollLeft)]"
 
     def open_on(self, *drawings):
         """The page, 600 by 800 pixels, of a tall section, then a section of each of `drawings`, then a tall one."""
@@ -1920,19 +1924,92 @@ class KeysTest(SketchCase):
 
     def press(self, page, key, modifiers=0, repeats=0):
         """Presses `key` with `modifiers` (Alt 1, Ctrl 2, Meta 4, Shift 8), held down for `repeats` more key downs."""
-        shifted = key.upper() if modifiers & 8 else key
-        text = "" if modifiers & 7 else shifted
-        typed = dict(key=shifted, code=f"Key{key.upper()}", windowsVirtualKeyCode=ord(key.upper()), modifiers=modifiers)
         for repeat in range(repeats + 1):
-            page.send("Input.dispatchKeyEvent", type="keyDown", text=text, autoRepeat=bool(repeat), **typed)
-        page.send("Input.dispatchKeyEvent", type="keyUp", **typed)
+            self.key_down(page, key, modifiers, repeat=bool(repeat))
+        self.key_up(page, key, modifiers)
+
+    def key_down(self, page, key, modifiers=0, repeat=False):
+        """Puts `key` down with `modifiers`, or, with `repeat`, has the keyboard repeat it as it is held down."""
+        text = "" if modifiers & 7 else self.typed(key, modifiers)["key"]
+        page.send("Input.dispatchKeyEvent", type="keyDown", text=text, autoRepeat=repeat, **self.typed(key, modifiers))
+
+    def key_up(self, page, key, modifiers=0):
+        """Lets `key` go, and gives the time on the page it was let go."""
+        page.send("Input.dispatchKeyEvent", type="keyUp", **self.typed(key, modifiers))
+        return page.evaluate("performance.now()")
+
+    def typed(self, key, modifiers):
+        """What the keyboard says of `key` with `modifiers`: Shift writes it in capitals."""
+        shifted = key.upper() if modifiers & 8 else key
+        return dict(key=shifted, code=f"Key{key.upper()}", windowsVirtualKeyCode=ord(key.upper()), modifiers=modifiers)
+
+    def hold(self, page, key, seconds, every=None):
+        """Holds `key` down for `seconds`, the keyboard repeating it each `every` seconds or never, then lets it
+        go; gives the time on the page it was let go."""
+        self.key_down(page, key)
+        end = time.monotonic() + seconds
+        while (remaining := end - time.monotonic()) > 0:
+            time.sleep(min(remaining, every or remaining))
+            if every and time.monotonic() < end:
+                self.key_down(page, key, repeat=True)
+        return self.key_up(page, key)
 
     def seen(self, page):
-        """Where the page is scrolled down, and how far each box that scrolls sideways is, at the next frame."""
+        """Where the page is scrolled down, and how far each box that scrolls sideways is, once they stop moving."""
         return page.evaluate(
-            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>"
-            f"  resolve([scrollY, {self.SIDEWAYS}.map(box => box.scrollLeft)]))))"
+            "new Promise(resolve => { var last, still = 0; (function look() {"
+            f"  var now = JSON.stringify({self.POSITION}); still = now === last ? still + 1 : 0; last = now;"
+            "  if (still === 3) resolve(JSON.parse(now)); else requestAnimationFrame(look); })(); })"
         )
+
+    def follow(self, page):
+        """Starts writing down, at each frame from now on, its time, where the page is scrolled down, and how far
+        each box that scrolls sideways is."""
+        page.evaluate(
+            "var first = !window.positions; window.positions = [];"
+            "if (first) (function look(now) {"
+            f"  positions.push([now ?? performance.now(), ...{self.POSITION}]); requestAnimationFrame(look); }})()"
+        )
+
+    def frames(self, page, rank=None):
+        """The time of each frame since `follow`, and where the page is scrolled down at it, or how far the box of
+        rank `rank` is, once they stop moving."""
+        self.seen(page)
+        return [(now, down if rank is None else sideways[rank]) for now, down, sideways in page.evaluate("positions")]
+
+    def trail(self, page, rank=None):
+        """Where the page is scrolled down, or how far the box of rank `rank` is, at each frame since `follow`, from
+        the last frame before it moves to the first frame once it stops."""
+        places = [place for _, place in self.frames(page, rank)]
+        start, end = 0, len(places)
+        while start + 1 < end and places[start + 1] == places[start]:
+            start += 1
+        while end - 1 > start + 1 and places[end - 2] == places[end - 1]:
+            end -= 1
+        return places[start:end]
+
+    def assertHeldSteadily(self, frames, let_go):
+        """Asserts that, held down until `let_go`, a key moved its scroller forward on every frame, at a pace
+        that changes little once under way, and that it stopped within a few frames of being let go."""
+        start = next(rank for rank, (_, place) in enumerate(frames) if place != frames[0][1]) - 1
+        held = [frame for frame in frames[start:] if frame[0] <= let_go]
+        after = [place for now, place in frames if now > let_go]
+        self.assertTrue(all(later > place for (_, place), (_, later) in zip(held, held[1:])), held)
+
+        # The pace in each tenth of a second, from a third of a second on.
+        paces, (since, there) = [], next(frame for frame in held if frame[0] >= held[0][0] + 300)
+        for now, place in held:
+            if now - since >= 100:
+                paces.append((place - there) / (now - since))
+                since, there = now, place
+        self.assertGreaterEqual(len(paces), 4, held)
+        middle = sorted(paces)[len(paces) // 2]
+        for pace in paces:
+            self.assertAlmostEqual(pace, middle, delta=middle / 4, msg=paces)
+
+        moving = sum(1 for place, later in zip(after, after[1:]) if later != place)
+        self.assertGreater(moving, 0)
+        self.assertLessEqual(moving, 10, after)
 
     def middle_on(self, page, rank):
         """Scrolls the page until the middle of the box of rank `rank` that scrolls sideways is the window's."""
@@ -1955,17 +2032,128 @@ class KeysTest(SketchCase):
         self.assertLessEqual(down - 300, 100)
         self.assertEqual(back, 300)
 
-    def test_held_down_j_and_k_repeat(self):
+    def test_one_press_glides_one_step_over_several_frames(self):
+        page = self.open_on(self.WIDE_CODE)
+        self.middle_on(page, 0)
+        page.evaluate("$('.code').scrollLeft = 100")
+        steps = {}
+
+        for key, rank, way in [("j", None, 1), ("k", None, -1), ("l", 0, 1), ("h", 0, -1)]:
+            with self.subTest(key):
+                self.follow(page)
+                self.press(page, key)
+                trail = self.trail(page, rank)
+
+                # The frame before it moves, at least two frames on the way, and the frame where it stops.
+                self.assertGreaterEqual(len(trail), 4, trail)
+                self.assertTrue(all((after - before) * way > 0 for before, after in zip(trail, trail[1:])), trail)
+                steps[key] = (trail[-1] - trail[0]) * way
+
+        self.assertEqual(len(set(steps.values())), 1, steps)
+        self.assertGreaterEqual(steps["j"], 40)
+        self.assertLessEqual(steps["j"], 100)
+
+    def test_held_down_j_scrolls_the_page_on_every_frame_at_a_steady_pace_and_stops_once_let_go(self):
+        page = self.open_on(TALL, TALL)
+        self.follow(page)
+
+        # A key held down repeats about thirty times a second.
+        let_go = self.hold(page, "j", 1, every=0.033)
+
+        self.assertHeldSteadily(self.frames(page), let_go)
+
+    def test_held_down_l_scrolls_the_box_in_view_on_every_frame_at_a_steady_pace_and_stops_once_let_go(self):
+        page = self.open_on(self.LONG_CODE, self.LONG_CODE)
+        self.middle_on(page, 1)
+        self.follow(page)
+
+        let_go = self.hold(page, "l", 1, every=0.033)
+
+        self.assertHeldSteadily(self.frames(page, 1), let_go)
+        self.assertEqual(self.seen(page)[1][0], 0)
+
+    def test_how_fast_the_keyboard_repeats_a_held_key_changes_nothing(self):
+        page = self.open_on(TALL, TALL)
+        gone = []
+        for every in [None, 0.02, 0.1]:
+            before = self.seen(page)[0]
+            self.hold(page, "j", 0.6, every)
+            gone.append(self.seen(page)[0] - before)
+
+        for far in gone[1:]:
+            self.assertAlmostEqual(far, gone[0], delta=gone[0] * 0.15, msg=gone)
+
+    def test_k_pressed_while_j_is_held_turns_the_page_around(self):
+        page = self.open_on(TALL, TALL)
+        page.evaluate("scrollTo(0, 300)")
+
+        self.key_down(page, "j")
+        time.sleep(0.4)
+        self.key_down(page, "k")
+        turned = page.evaluate("scrollY")
+        time.sleep(0.4)
+        self.key_up(page, "k")
+        self.key_up(page, "j")
+
+        self.assertGreater(turned, 300 + 100)
+        self.assertLess(self.seen(page)[0], turned - 100)
+
+    def test_a_held_key_stops_once_the_keys_go_elsewhere(self):
+        elsewhere = {
+            "another window": "dispatchEvent(new FocusEvent('blur'))",
+            "a cell of a table": "$$('input')[1].focus()",
+            "an enlarged diagram": "$('svg[id^=drawing]').dispatchEvent(new MouseEvent('click', {bubbles: true}))",
+        }
+        page = self.open_on(
+            "table Discount\n  Order | Total\n  1042 | \n  script en\n    field['Total 1042'] = 1\n", FLOW, TALL
+        )
+        for where, going in elsewhere.items():
+            with self.subTest(where):
+                page.evaluate("document.activeElement.blur(), scrollTo(0, 0)")
+                self.key_down(page, "j")
+                time.sleep(0.3)
+
+                page.evaluate(going)
+                stopped = self.seen(page)[0]
+                time.sleep(0.3)
+
+                self.assertGreater(stopped, 100)
+                self.assertEqual(self.seen(page)[0], stopped)
+                self.key_up(page, "j")
+
+    def test_k_during_a_j_glide_turns_it_around_one_step_above_where_it_was_heading(self):
         page = self.three_tall_sections()
         page.evaluate("scrollTo(0, 300)")
         self.press(page, "j")
         step = self.seen(page)[0] - 300
-        self.assertGreater(step, 0)
 
-        self.press(page, "j", repeats=3)
-        self.assertEqual(self.seen(page)[0], 300 + 5 * step)
-        self.press(page, "k", repeats=4)
-        self.assertEqual(self.seen(page)[0], 300)
+        self.press(page, "j")
+        under_way = page.evaluate("new Promise(resolve => requestAnimationFrame(() => resolve(scrollY)))")
+        self.press(page, "k")
+
+        self.assertGreater(under_way, 300 + step)
+        self.assertLess(under_way, 300 + 2 * step)
+        self.assertEqual(self.seen(page)[0], 300 + step)
+
+    def test_a_section_redrawn_above_during_a_glide_neither_stops_it_nor_moves_what_is_read(self):
+        page = self.three_tall_sections()
+        self.scroll_to(page, "Report", -100)
+        start = self.seen(page)[0]
+        self.press(page, "j")
+        step = self.seen(page)[0] - start
+        before = self.top(page, "Report")
+
+        self.press(page, "j")
+        # A stand-in for a redraw of Orders, above the window: it grows by 200 pixels.
+        under_way = page.evaluate(
+            "new Promise(resolve => requestAnimationFrame(() => {"
+            f"  {SECTION}('Orders').append(Object.assign(document.createElement('div'), {{style: 'height: 200px'}}));"
+            "  resolve(scrollY); }))"
+        )
+
+        self.assertGreater(under_way, start + step)
+        self.assertEqual(self.seen(page)[0], start + 2 * step + 200)
+        self.assertEqual(self.top(page, "Report"), before - step)
 
     def test_h_and_l_scroll_sideways_the_box_whose_middle_is_nearest_the_window_s_middle(self):
         page = self.open_on(self.WIDE_CODE, self.WIDE_CODE, self.WIDE_CODE)
