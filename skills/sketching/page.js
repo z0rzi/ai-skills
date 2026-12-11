@@ -2,8 +2,6 @@
 // `problems` settles once it is there, on what is wrong with its drawings: one message each.
 
 var problems, content, drawn = 0, sections = {}, headingBoxes = {}, story = el('div', 'story');
-// Whether the page was drawn once: the sections drawn from then on are redrawn.
-var drawnOnce = false;
 
 // Mermaid's `base` theme works shades out of real colours, so it cannot take CSS variables.
 function themeColours() {
@@ -189,20 +187,16 @@ function headingOf(heading) {
 }
 
 // The section of its number. Its drawings, when they have not changed, are left alone, with what the owner did in them.
-// Its number is added to `redrawn` when its title or drawings are new.
-async function sectionOf(section, colours, wrong, redrawn) {
-  var made = sections[section.number], drawnFrom = JSON.stringify([section.title, section.drawings]);
+async function sectionOf(section, colours, wrong) {
+  var made = sections[section.number];
   if (!made) {
     made = sections[section.number] = el('section', '', '<div class="title"></div>');
     made.id = 'section-' + section.number;
-    made.number = section.number;
     made.drawings = el('div', 'drawings');
     // Over the last drawings of a section being redrawn.
     made.drawings.appendChild(el('div', 'being-redrawn', 'being redrawn'));
     made.appendChild(made.drawings);
   }
-  if (made.drawnFrom !== drawnFrom) redrawn.push(section.number);
-  made.drawnFrom = drawnFrom;
   var marks = marksOf(section), title = '<h3>' + numbered(section.number, section.title) + marks.questions + '</h3>' + marks.since;
   if (made.titled !== title) $('.title', made).innerHTML = made.titled = title;
   var from = JSON.stringify([section.drawings, colours]);
@@ -223,7 +217,7 @@ function arrange(box, children) {
 }
 
 async function draw() {
-  var colours = themeColours(), wrong = [], shown = [], byNumber = {}, redrawn = [];
+  var colours = themeColours(), wrong = [], shown = [], byNumber = {};
   mermaid.initialize({
     startOnLoad: false,
     suppressErrorRendering: true,
@@ -234,14 +228,12 @@ async function draw() {
   if (content.story) shown.push(storyOf(content.story, byNumber));
   for (var heading of headingsOf(content)) {
     var made = headingOf(heading.heading), under = [];
-    for (var section of heading.sections) under.push(await sectionOf(section, colours, wrong, redrawn));
+    for (var section of heading.sections) under.push(await sectionOf(section, colours, wrong));
     arrange(made.lastChild, under);
     shown.push(made);
   }
   arrange($('main'), shown);
   followEnlarged();
-  if (drawnOnce) showUpdated(redrawn);
-  drawnOnce = true;
   // A frame loads once it is on the page.
   for (var frame of $$('iframe')) {
     for (var message of await frame.checked) wrong.push(frame.closest('figure').name + ': ' + message);

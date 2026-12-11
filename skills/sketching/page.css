@@ -139,7 +139,3 @@ svg[id^=drawing] .undecided :is(div, span, p) { color: var(--fg) !important }
 .enlarged.dragged { cursor: grabbing }
 .enlarged > div { position: absolute; transform-origin: 0 0 }
 .enlarged .close { position: absolute; top: 12px; right: 12px; font-size: 1.4rem; line-height: 1 }
-
-/* What was redrawn while the owner reads: a click takes them there. It sits over the page, which it never moves. */
-.pill { position: fixed; top: 12px; left: 50%; z-index: 5; transform: translateX(-50%); border: 0; border-radius: 999px; background: var(--c1); color: var(--bg); font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, .2) }
-.pill:hover { filter: brightness(1.1) }

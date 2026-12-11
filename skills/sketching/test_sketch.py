@@ -1874,17 +1874,8 @@ class StickyTest(SketchCase):
         self.assertEqual(len(pile), 2)
         self.assertTrue(all(piece["opaque"] for piece in pile), pile)
 
-    def test_the_update_pill_and_an_enlarged_diagram_are_drawn_above_what_sticks(self):
+    def test_an_enlarged_diagram_is_drawn_above_what_sticks(self):
         self.scroll_to(self.page, "Server cost", -100)
-        pile = self.pile()
-
-        self.draw(f"{TALL}  J --> Taller\n", "--section", "4", "Shipped from Lyon")
-        self.shows(self.page, "Taller")
-        self.assertTrue(self.page.evaluate(
-            f"(pill => {{ var box = pill.getBoundingClientRect();"
-            f"  return box.top < {pile[0]['bottom']} && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === pill;"
-            f" }})({UpdatePillTest.PILL})"
-        ))
 
         for kind in ["mousePressed", "mouseReleased"]:
             self.page.send("Input.dispatchMouseEvent", type=kind, x=500, y=500, button="left", clickCount=1)
@@ -1907,49 +1898,177 @@ class StickyTest(SketchCase):
         self.assertEqual(self.words(), ["Estimation", "3 History"])
 
 
-class UpdatePillTest(SketchCase):
-    """The pill that says what was redrawn on a page the owner has open, and takes them there."""
+class KeysTest(SketchCase):
+    """The keys of a pager: j and k scroll the page, h and l the box in view that scrolls sideways."""
 
-    # The pill, on screen or not.
-    PILL = "$$('button').find(b => b.innerText.startsWith('↻'))"
+    # Wide enough to scroll sideways in a window 600 pixels wide.
+    WIDE_CODE = "code\n  " + "remind(after=7) and " * 8 + "stop()\n  ship(today)\n"
+    # The boxes that scroll sideways, in the order of the page.
+    SIDEWAYS = "$$('.code, .table, .scatter')"
 
-    def setUp(self):
-        super().setUp()
-        self.page = self.three_tall_sections()
+    def open_on(self, *drawings):
+        """The page, 600 by 800 pixels, of a tall section, then a section of each of `drawings`, then a tall one."""
+        drawings = [TALL, *drawings, TALL]
+        for number, text in enumerate(drawings, 1):
+            result = self.draw(text, "--section", str(number), f"Part {number}")
+        page = self.open(result.stdout.strip())
+        page.send("Emulation.setDeviceMetricsOverride", width=600, height=800, deviceScaleFactor=1, mobile=False)
+        return page
 
-    def pill(self):
-        """What the pill says, or None when there is none on screen."""
-        return self.page.evaluate(f"(pill => pill && pill.checkVisibility() ? pill.innerText : null)({self.PILL})")
+    def press(self, page, key, modifiers=0, repeats=0):
+        """Presses `key` with `modifiers` (Alt 1, Ctrl 2, Meta 4, Shift 8), held down for `repeats` more key downs."""
+        shifted = key.upper() if modifiers & 8 else key
+        text = "" if modifiers & 7 else shifted
+        typed = dict(key=shifted, code=f"Key{key.upper()}", windowsVirtualKeyCode=ord(key.upper()), modifiers=modifiers)
+        for repeat in range(repeats + 1):
+            page.send("Input.dispatchKeyEvent", type="keyDown", text=text, autoRepeat=bool(repeat), **typed)
+        page.send("Input.dispatchKeyEvent", type="keyUp", **typed)
 
-    def redraw(self, number, words):
-        """Draws section `number` again, with `words` in it, and waits until the open page shows them."""
-        self.draw(f"{TALL}  J --> {words}\n", "--section", str(number), "Redrawn")
-        self.shows(self.page, words)
-
-    def test_none_on_a_page_just_opened(self):
-        self.assertIsNone(self.pill())
-
-    def test_names_the_section_redrawn_then_every_one_since(self):
-        self.redraw(3, "Taller")
-        self.assertEqual(self.pill(), "↻ section 3 updated")
-
-        self.redraw(1, "Shorter")
-        self.assertEqual(self.pill(), "↻ sections 1, 3 updated")
-
-    def test_a_click_takes_the_owner_to_the_first_one_and_the_pill_leaves(self):
-        self.redraw(3, "Taller")
-        self.redraw(2, "Shorter")
-
-        at = self.page.evaluate(
-            f"(box => ({{x: box.x + box.width / 2, y: box.y + box.height / 2}}))({self.PILL}.getBoundingClientRect())"
+    def seen(self, page):
+        """Where the page is scrolled down, and how far each box that scrolls sideways is, at the next frame."""
+        return page.evaluate(
+            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>"
+            f"  resolve([scrollY, {self.SIDEWAYS}.map(box => box.scrollLeft)]))))"
         )
-        for kind in ["mousePressed", "mouseReleased"]:
-            self.page.send("Input.dispatchMouseEvent", type=kind, x=at["x"], y=at["y"], button="left", clickCount=1)
 
-        self.assertAlmostEqual(self.top(self.page, "Shorter"), 0, delta=2)
-        self.assertIsNone(self.pill())
-        self.redraw(1, "Again")
-        self.assertEqual(self.pill(), "↻ section 1 updated")
+    def middle_on(self, page, rank):
+        """Scrolls the page until the middle of the box of rank `rank` that scrolls sideways is the window's."""
+        page.evaluate(
+            f"(box => scrollBy(0, box.top + box.height / 2 - innerHeight / 2))"
+            f"  ({self.SIDEWAYS}[{rank}].getBoundingClientRect())"
+        )
+        return self.seen(page)
+
+    def test_j_scrolls_the_page_down_by_a_few_lines_and_k_back_up_by_the_same_step(self):
+        page = self.three_tall_sections()
+        page.evaluate("scrollTo(0, 300)")
+
+        self.press(page, "j")
+        down, _ = self.seen(page)
+        self.press(page, "k")
+        back, _ = self.seen(page)
+
+        self.assertGreaterEqual(down - 300, 40)
+        self.assertLessEqual(down - 300, 100)
+        self.assertEqual(back, 300)
+
+    def test_held_down_j_and_k_repeat(self):
+        page = self.three_tall_sections()
+        page.evaluate("scrollTo(0, 300)")
+        self.press(page, "j")
+        step = self.seen(page)[0] - 300
+        self.assertGreater(step, 0)
+
+        self.press(page, "j", repeats=3)
+        self.assertEqual(self.seen(page)[0], 300 + 5 * step)
+        self.press(page, "k", repeats=4)
+        self.assertEqual(self.seen(page)[0], 300)
+
+    def test_h_and_l_scroll_sideways_the_box_whose_middle_is_nearest_the_window_s_middle(self):
+        page = self.open_on(self.WIDE_CODE, self.WIDE_CODE, self.WIDE_CODE)
+        down, before = self.middle_on(page, 1)
+        self.assertEqual(before, [0, 0, 0])
+
+        self.press(page, "l")
+        _, right = self.seen(page)
+        self.press(page, "h")
+
+        self.assertGreater(right[1], 0)
+        self.assertEqual([right[0], right[2]], [0, 0])
+        self.assertEqual(self.seen(page), [down, [0, 0, 0]])
+
+    def test_h_and_l_scroll_a_table_and_a_scatter_as_they_do_code(self):
+        table = "table Notes\n  Client | Note\n  Durand | " + "already_present_in_the_database_" * 4 + "\n"
+        scatter = "scatter Orders\n  x-axis Amount\n  y-axis Days\n  series Paid\n    Durand: 120 0\n"
+        page = self.open_on(table, scatter)
+        # A scatter is never narrower than 300 pixels.
+        page.send("Emulation.setDeviceMetricsOverride", width=280, height=800, deviceScaleFactor=1, mobile=False)
+        for rank in range(2):
+            with self.subTest(["table", "scatter"][rank]):
+                self.middle_on(page, rank)
+
+                self.press(page, "l", repeats=1)
+
+                self.assertGreater(self.seen(page)[1][rank], 0)
+
+    def test_with_no_box_that_scrolls_sideways_on_screen_h_and_l_do_nothing(self):
+        page = self.open_on(self.WIDE_CODE)
+        page.evaluate("scrollTo(0, document.body.scrollHeight)")
+        self.assertFalse(page.evaluate("$$('.code').some(box => box.getBoundingClientRect().bottom > 0)"))
+        before = self.seen(page)
+
+        for key in "hl":
+            self.press(page, key)
+
+        self.assertEqual(self.seen(page), before)
+
+    def test_with_a_modifier_key_none_of_them_moves_anything(self):
+        page = self.open_on(self.WIDE_CODE)
+        self.middle_on(page, 0)
+        page.evaluate("$('.code').scrollLeft = 40")
+        before = self.seen(page)
+
+        for modifiers in [1, 2, 4, 8]:
+            for key in "jkhl":
+                self.press(page, key, modifiers)
+
+        self.assertEqual(self.seen(page), before)
+
+    def test_with_a_diagram_enlarged_none_of_them_moves_the_page_under_it(self):
+        page = self.open_on(self.WIDE_CODE)
+        self.middle_on(page, 0)
+        page.evaluate("$('svg[id^=drawing]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        self.assertTrue(page.evaluate("!!$('.enlarged')"))
+        before = self.seen(page)
+
+        for key in "jkhl":
+            self.press(page, key)
+
+        self.assertEqual(self.seen(page), before)
+
+    def test_typed_in_a_cell_of_a_table_they_are_written_and_move_nothing(self):
+        page = self.open_on(
+            "table Discount\n  Order | Note | Total\n  1042 | " + "already_present_" * 6 + " | \n"
+            "  script en\n    field['Total 1042'] = 1\n"
+        )
+        self.middle_on(page, 0)
+        page.evaluate("$$('input')[1].focus()")
+        before = self.seen(page)
+
+        for key in "jkhl":
+            self.press(page, key)
+
+        self.assertIn("jkhl", page.evaluate("$$('input')[1].value"))
+        self.assertEqual(self.seen(page), before)
+
+    def test_typed_in_a_mockup_they_are_written_and_move_nothing(self):
+        page = self.open_on("html\n  <input id=\"name\">\n")
+        page.evaluate("$('iframe').contentWindow.focus(), $('iframe').contentDocument.getElementById('name').focus()")
+        before = self.seen(page)[0]
+
+        for key in "jkhl":
+            self.press(page, key)
+
+        self.assertEqual(self.in_frame(page, "document.getElementById('name').value"), "jkhl")
+        self.assertEqual(self.seen(page)[0], before)
+
+
+class RedrawnTest(SketchCase):
+    """A section redrawn on a page the owner has open."""
+
+    # What floats over the page, seen: fixed to the window, or placed over what is around it, out of the drawings.
+    FLOATING = """$$('body *').filter(e => e.checkVisibility() && !e.closest('figure')
+        && ['fixed', 'absolute'].includes(getComputedStyle(e).position)).map(e => e.outerHTML)"""
+
+    def test_nothing_floats_over_the_page_and_it_does_not_move(self):
+        page = self.three_tall_sections()
+        page.evaluate("scrollTo(0, 300)")
+
+        self.draw(f"{TALL}  J --> Taller\n", "--section", "3", "Prices")
+        self.shows(page, "Taller")
+
+        self.assertEqual(page.evaluate(self.FLOATING), [])
+        self.assertEqual(page.evaluate("scrollY"), 300)
 
 
 class RedrawingTest(SketchCase):
@@ -2433,6 +2552,12 @@ class GoneTest(SketchCase):
         help = self.sketch("--help").stdout + self.sketch("draw", "--help").stdout
 
         self.assertEqual(re.findall(r"(?i)\bscreens?\b|\bpopups?\b|(?<!mind )\bmaps?\b|--sketch", help), [])
+
+    def test_the_help_names_no_update_pill_and_tells_the_keys(self):
+        help = self.sketch("--help").stdout
+
+        self.assertNotRegex(help, r"(?i)\bpills?\b")
+        self.assertIn("j and k", help)
 
     def test_a_diagram_and_its_figure_are_drawn_clean(self):
         page = self.drawn(f"{FLOW}===\nmindmap\n  root((Report))\n    Prices\n")

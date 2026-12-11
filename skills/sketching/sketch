@@ -31,7 +31,7 @@ MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390e
 OPENING_SECONDS = 3
 
 # What the page runs, in this order.
-SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handmade.js", "enlarge.js", "place.js", "pill.js", "page.js"]
+SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handmade.js", "enlarge.js", "place.js", "keys.js", "page.js"]
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
@@ -389,7 +389,8 @@ HELP_ABOUT = """\
 Puts the Big picture of a grilling on a page on this machine, in the user's light or dark
 theme: a story at the top, a line per decision, then a numbered section per subject of what
 is being built, with its drawings. The page opens by itself at the first drawing, and follows
-the next ones without moving: a pill says which sections were redrawn.
+the next ones without moving: a section drawn since the last round says "changed", or "new".
+The user scrolls it with j and k, and with h and l the drawing in view that scrolls sideways.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.
