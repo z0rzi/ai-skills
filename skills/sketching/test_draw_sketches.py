@@ -119,7 +119,7 @@ class DrawSketches(HookCase):
     def test_a_turn_already_continued_goes_on_again_only_if_the_user_answered_since(self):
         announced = ROUND + BIG_PICTURE
         asked = {"type": "hook_additional_context", "content": [self.assertContinued(self.stop(announced))]}
-        answer = {"type": "queued_command", "commandMode": "prompt", "prompt": "Q4: show me\u2028with other amounts"}
+        answer = {"type": "queued_command", "commandMode": "prompt", "prompt": "Q4: 7 days\u2028Q5: yes"}
         report = {"type": "queued_command", "commandMode": "task-notification", "prompt": "<task-notification>"}
 
         self.record(answer, asked)

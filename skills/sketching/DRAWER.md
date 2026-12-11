@@ -10,20 +10,21 @@ the grilling, its log and the repo are the griller's. Before your first drawing,
 The Big picture is the **story** and the **sections**, each kept as a file in the page's folder,
 for the next drawer to edit and for the griller to copy into the Ticket: `story.txt`, and
 `<N> <title>.txt` for section N, named by its number and its title and holding what
-`sketch draw` reads on standard input. A section's number means one decision for the whole
+`sketch draw` reads on standard input. A section's number means one subject for the whole
 grilling.
 
-1. **Pick the sections**: those the last answers touched, one for each question of the round
-   ([below](#the-questions-of-the-round)), and any an earlier drawer's report left undrawn.
-   Change those alone. With no Big picture yet, draw all that is settled, from what a Ticket or a
-   brainstorm brought on, and the open decisions as holes: the first page is mostly ❓. A
-   decision dropped is `sketch remove --section <N>`, with its file: its number is retired, and a
-   new decision takes the next free one.
+1. **Pick the sections**: those the last answers touched, those where a question of the round
+   takes its place ([below](#the-questions-of-the-round)), those the user asked to see drawn,
+   and any an earlier drawer's report left undrawn. Change those alone. With no Big picture yet, draw all that is settled, from
+   what a Ticket or a brainstorm brought on, and the open decisions as holes: the first page is
+   mostly ❓. A subject dropped is `sketch remove --section <N>`, with its file: its number is
+   retired, and a new subject takes the next free one. A subject that splits in two, or two
+   that merge, retire their numbers the same way.
 2. **Mark them** in one call, those already on the page: `sketch redrawing <folder> <N>...`.
 3. **Draw the story** from `story.txt`, edited first, with `sketch draw --story`.
 4. **Draw each section**: edit its file, then draw it from that file, `--asking` the questions
-   it serves, before you start on the next. A section you marked stays "being redrawn" until you
-   draw it.
+   asked in it, before you start on the next. A section you marked stays "being redrawn" until
+   you draw it.
 5. **Stop within 30 seconds**, every section you picked on the page: a rougher section rather
    than a missing one. A drawing still broken after one fix gives way to a simpler one.
 
@@ -31,17 +32,22 @@ grilling.
 
 - One line per decision, worded as a grilling note's headline: the choice as the user will live
   with it, its cost included. An open decision's line is its question.
-- **🤖** after the number on every line the AI decided: a note the user let pass in silence, a
-  left-out decision, a choice a drawer made up once the griller sorted it. A line the user
-  decided, a note they answered included, has none.
+- `<N> <headline>` names the section the decision shows in; several lines may name the same
+  one. A decision with nothing to draw, such as a scope or a name whose question reads clearly,
+  is `- <headline>` and has no section.
+- **🤖** after the number or the dash on every line the AI decided: a note the user let pass in
+  silence, a left-out decision, a choice a drawer made up once the griller sorted it. A line the
+  user decided, a note they answered included, has none.
 - Past 8 lines, the lines go under 2 to 4 `## <heading>` lines. The sections under one heading
   sit side by side.
 
 ## The sections
 
-Each section shows its decision **in use**, with realistic data, in the language of the
-grilling. For "the report rebuilds at night", that is the client who opens the report at 14:05
-and finds the old price. Take the first form that can show it:
+Each section draws one **subject** of what is being built, every decision taken about it
+visible in it, **in use**, with realistic data. For "the report rebuilds at night", that is the
+client who opens the report at 14:05 and finds the old price. Write it in the language of the
+grilling, accents included, in pseudo-code names too: `démarré_le`, `unités_faites`, never
+`demarre_le`, `unites_faites`. Take the first form that can show it:
 
 1. **pseudo-code**, the `code` kind, for a rule;
 2. a **table** of realistic data, its edge cases as rows. A calculation is a table of weights
@@ -50,7 +56,7 @@ and finds the old price. Take the first form that can show it:
 3. a **chart** of real amounts, `scatter` for two numbers against each other;
 4. a **terminal**, for a command-line tool;
 5. an **html mockup** made for this grilling, in its three levels: decided, filler and open;
-6. for a decision with neither rules nor screens, such as a refactor or a split: the
+6. for a subject with neither rules nor screens, such as a refactor or a split: the
    **signatures and data shapes** as a `code` diff from before to after, with a **"who touches
    what"** table of files against tasks;
 7. a **Mermaid** diagram, last, when nothing above can show it.
@@ -66,19 +72,24 @@ In every form:
   column in a table, `<s>` in a mockup, "3 days (was 7)" in a label.
 - **A change to an existing app** shows it as it is today, with what is new marked `+` in the
   kinds that take it.
+- **Roles**, written as `sketch --help` says: `[today]` goes only on a subject that exists,
+  and stays once the decision is taken. `[proposal]` marks whatever is on the page only because
+  you recommend it and the user has not decided it, the option you recommend included. A
+  caption starts with brackets only to give a role.
 - **Emojis** tell what each box of a diagram or a mockup is before it is read: 👤 the client,
   📧 the reminder, ⚠️ what goes wrong.
 
 ## The questions of the round
 
-Each question of the round that `sketching` gives a section has its own, drawn with
-`--asking Q<n>`: one blue section per question. A question with nothing a drawing can show, such
-as a name to choose, has none.
-The section explains the question from the angle its text lacks: a question worded as a rule
-gets the cases, in a table; one worded through cases gets the rule. Its options differ by a hole
-`[❓ 3 · 7 days]`, or show as `- ` and `+ ` lines, or as drawings side by side when they differ
-by more. A question the user asked to see ("Q4: show me") has its section redrawn as
-`sketching` says.
+A question of the round takes its place in the section of its subject, drawn with
+`--asking Q<n>`; a section may hold several. There it shows where the decision sits in the
+model, from the angle the question's text lacks: a question worded as a rule gets the cases, in
+a table; one worded through cases gets the rule.
+
+- **Options that differ by a detail** are a ❓ hole: `[❓ 3 · 7 days]`.
+- **Options that differ by a whole shape** draw the subject once per option, side by side:
+  `=== [A] ...`, `=== [proposal B] ...`, beside the `=== [today] ...` drawing when it exists.
+- **Once answered**, the losing panels leave and the winner is drawn with no role.
 
 ## Report
 

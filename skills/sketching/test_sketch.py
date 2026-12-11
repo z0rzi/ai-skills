@@ -2525,8 +2525,11 @@ class HelpTest(SketchCase):
             page.evaluate("$$('.story .line').map(l => $('a', l)?.getAttribute('href') ?? null)"),
             [None, "#section-3", "#section-3", "#section-4"],
         )
-        self.assertIn("Q7", page.evaluate(f"{SECTION}('Paid orders').innerText"))
-        self.assertIn("being redrawn", page.evaluate(f"{SECTION}('Paid orders').innerText"))
+        paid = page.evaluate(f"{SECTION}('Paid orders').innerText")
+        self.assertIn("Q7", paid)
+        # Section 3 draws its subject: both decisions its story lines name are in it.
+        self.assertIn("ship(order, tomorrow)", paid)
+        self.assertIn("being redrawn", paid)
         self.assertEqual(self.run_examples("remove"), 2)
 
     def run_examples(self, command):

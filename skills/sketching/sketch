@@ -40,7 +40,7 @@ ROLE_HEAD = re.compile(r"\[([^\]]*)\][ \t]*(.*)")
 # What a drawing can be: what exists today, an option, or what the AI proposes, a proposed option included.
 ROLE = re.compile(r"today|[A-Z]|proposal(?: [A-Z])?")
 
-# The number of a section, and of its line in the story.
+# The number of a section, which the lines of the story name.
 NUMBER = re.compile(r"[1-9][0-9]*")
 # The lines of a story: a heading, or a decision with the number of the section it shows in, or a dash when it
 # has none.
@@ -387,15 +387,15 @@ def command_delete(args):
 
 HELP_ABOUT = """\
 Puts the Big picture of a grilling on a page on this machine, in the user's light or dark
-theme: a story at the top, a line per decision, then a numbered section per decision,
-with its drawings. The page opens by itself at the first drawing, and follows the next ones
-without moving: a pill says which sections were redrawn.
+theme: a story at the top, a line per decision, then a numbered section per subject of what
+is being built, with its drawings. The page opens by itself at the first drawing, and follows
+the next ones without moving: a pill says which sections were redrawn.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.
 
 The --help of each command has its examples: `sketch draw --help` for the story, the
-sections and the questions they serve, `sketch redrawing --help` for a section being redrawn.
+sections and the questions asked in them, `sketch redrawing --help` for a section being redrawn.
 """
 
 HELP_DRAWINGS = """\
@@ -546,13 +546,16 @@ The folder is created if there is none.
 
 --section draws section N of the Big picture from the drawings on standard input. Drawn
 again, it takes the place of the one before. A number removed is retired: it is refused.
---asking names the questions of this round the section serves: they stay, drawn again
+--asking names the questions of this round asked in this section: they stay, drawn again
 or not, until the next round.
 
   sketch draw /tmp/session --section 3 "Paid orders" --asking Q7 Q8 <<'EOF'
   code
     if order.paid:
-      ship(order, today)
+      🤖 if order.paid_at > 16:00:
+        ship(order, tomorrow)
+      else:
+        ship(order, today)
   EOF
 
 --story draws the story, over the one before, under `## <heading>` lines if it has some: a
@@ -621,7 +624,7 @@ def main():
     place.add_argument("--sketch", help=argparse.SUPPRESS)
     place.add_argument("--section", nargs=2, metavar=("<N>", "<title>"), help="section N, under this title")
     place.add_argument("--story", action="store_true", help="the story")
-    draw.add_argument("--asking", nargs="+", metavar="<Q>", help="the questions the section serves")
+    draw.add_argument("--asking", nargs="+", metavar="<Q>", help="the questions asked in the section")
     remove = command("remove", command_remove, "take a section or the story off the page", HELP_REMOVE)
     target = remove.add_mutually_exclusive_group(required=True)
     target.add_argument("--section", metavar="<N>", help="section N, whose number is retired")

@@ -9,18 +9,23 @@ hooks:
           command: ~/.claude/skills/sketching/draw-sketches
 ---
 
-A page in the user's browser holds the **Big picture**: everything the grilling has settled so
-far, with what is still open, written as a document read from the top. The user turns to it when
-a question still reads "wait, what?" after several readings, to check their picture against
-yours, and at the recap, to say "yes, that's it". Every grilling has one. A **drawer**, a fork of
-you, draws it in the background.
+A page in the user's browser holds the **Big picture**: the model of what is being built that
+you and the user are settling, with what is still open, written as a document read from the top.
+The questions live in the terminal; the page draws what they decide, so that a glance says "yes,
+that's what I had in mind" or "no, wait". The user turns to it when a question still reads
+"wait, what?" after several readings, and at the recap. Every grilling has one. A **drawer**, a
+fork of you, draws it in the background.
 
-- The **story**, at the top: one line per decision, worded as a note's headline.
-- Below it, one numbered **section** per decision: story line N and section N are the same
-  decision. Each is drawn in the form that suits it: pseudo-code with ❓ holes where it is open,
-  a table of realistic data, a chart, a terminal, a mockup made for this grilling.
-- 🤖 marks every line the AI decided; the user's own decisions carry no mark. Yellow marks what
-  the last answers changed, blue the section of each question being asked, with its Q number.
+- The **story**, at the top: one line per decision, worded as a note's headline, naming the
+  section its decision shows in. A decision with nothing to draw has a line and no section.
+- Below it, numbered **sections**, one per subject of what is being built (the estimate, the
+  display, the history source), every decision taken about it drawn inside, in the form that
+  suits it: pseudo-code with ❓ holes where it is open, a table of realistic data, a chart, a
+  terminal, a mockup made for this grilling.
+- A question being asked is drawn in its subject's section, which shows its Q number: as a ❓
+  hole, or as one panel per option when the options differ by a whole shape.
+- 🤖 marks every line the AI decided; the user's own decisions carry no mark. A section drawn
+  since the last round says "changed", or "new".
 - Lines are numbered `<section>.<line>`, so the user answers "3.2 no" in the terminal.
 
 Drawings go on the page through one command: `~/.claude/skills/sketching/sketch`, written
@@ -33,19 +38,15 @@ The page is in the folder `sketches/` of the session's scratch folder. The drawe
 The user reads the questions while the drawer draws, in the same turn.
 
 1. **Clear the last round** when the user's reply arrives, even when no round follows:
-   `sketch round`, unless a drawer is running. A reply that answers nothing, such as
-   "Q4: show me" alone, leaves the round as it is.
+   `sketch round`, unless a drawer is running. A reply that answers nothing, such as a
+   request to see a question drawn, leaves the round as it is: when it starts a drawer, your
+   message is the one line `👀 **Big picture**: ...`.
 2. **Send the round** as a message with no tool call: text before one reaches the user only as a
    summary. A round that [starts a drawer](#the-drawer) ends on a line that says what it will
    redraw, with this name in any language: `👀 **Big picture**: ...`. This is the round's only
    line about drawings, and the Stop hook looks for exactly that.
 3. **Start the drawer** when the Stop hook asks for it, then end the turn on one line: the Big
    picture is being redrawn.
-
-**"Q4: show me"** has the drawer redraw Q4's section in place, from both angles: the rule and
-worked examples, with more edge-case rows. A question that had no section gets one. Q4 stays
-open: the user answers it once they have looked. When the reply holds nothing else, your
-message is the one line `👀 **Big picture**: ...`, for the Stop hook to start the drawer.
 
 ## The drawer
 
@@ -56,9 +57,9 @@ follow it."
 - **The first round always starts one**, which draws what the Ticket, the brainstorm or the user's
   request already settled, the open decisions as holes.
 - **After that, a round starts one when one of its questions has something a drawing can show**:
-  a rule, a calculation, a screen, a flow between parts, for each such question to get its blue
-  section; **or when the last answers changed the Big picture** or asked to see a question. Each
-  drawer reads the whole conversation again.
+  a rule, a calculation, a screen, a flow between parts, for each such question to take its place
+  in its subject's section; **or when the last answers changed the Big picture** or asked to see
+  something drawn. Each drawer reads the whole conversation again.
 - **One runs at a time**, and each is a new fork: an older one knows nothing said since it
   started. When a drawer is due while one is running, it waits for that one's report, even if the
   Stop hook asks for it, and starts after a `sketch round`.
@@ -114,7 +115,7 @@ keeps it. So, in this order:
    `## Brief`, or the spec. A paused grilling's Ticket takes it as `## Big picture`, just above
    its `## Open decisions`. Copy the story as a list, each of its headings in bold: a line that
    starts with `## ` would end the Ticket's last section. Copy each section's `code` drawings as
-   they are, in a fenced block under its story line. Describe each mockup in words: what is
-   decided on it, and what is open. When `/implement` starts with nothing written, the same
-   goes in your message before it.
+   they are, in a fenced block under the first story line that names it. Describe each mockup
+   in words: what is decided on it, and what is open. When `/implement` starts with nothing
+   written, the same goes in your message before it.
 3. **Delete the page**: `sketch delete`, then the page's folder.
