@@ -35,6 +35,10 @@ SCRIPTS = ["outline.js", "kinds.js", "code.js", "scatter.js", "rules.js", "handm
 
 # A line that starts a drawing, with its caption or none.
 SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
+# The role of a drawing, in brackets at the head of its caption, and the words after it.
+ROLE_HEAD = re.compile(r"\[([^\]]*)\][ \t]*(.*)")
+# What a drawing can be: what exists today, an option, or what the AI proposes, a proposed option included.
+ROLE = re.compile(r"today|[A-Z]|proposal(?: [A-Z])?")
 
 # The number of a section, and of its line in the story.
 NUMBER = re.compile(r"[1-9][0-9]*")
@@ -170,12 +174,25 @@ class Page:
 
 
 def parse(text):
-    """The drawings in `text`, each as its caption (or None) and its text."""
+    """The drawings in `text`, each as its caption (or None), its role (or None) and its text."""
     first, *rest = SEPARATOR.split(text)
     drawings = [*zip(rest[::2], rest[1::2])]
     if first.strip():
         drawings.insert(0, (None, first))
-    return [{"caption": caption, "text": text.strip("\n")} for caption, text in drawings]
+    return [{**read_caption(caption), "text": text.strip("\n")} for caption, text in drawings]
+
+
+def read_caption(words):
+    """The caption in `words` (or None), and the role in brackets at its head (or None)."""
+    head = ROLE_HEAD.match(words or "")
+    if not head:
+        return {"caption": words, "role": None}
+    if not ROLE.fullmatch(head[1]):
+        raise Refused(
+            f'"[{head[1]}]" is no role of a drawing: [today], an option [A], [B]..., [proposal], or a proposed'
+            " option [proposal B]"
+        )
+    return {"caption": head[2].strip() or None, "role": head[1]}
 
 
 def number(words):
@@ -387,6 +404,18 @@ drawings:
   kind. A line `=== <caption>` starts a drawing; the caption may be left out, and
   so may the line when there is only one drawing. Drawings given together are side
   by side, for options or a before and after.
+
+  A caption may start with the role of its drawing, in brackets, which the page shows
+  as a badge at its top left and by its border: `[today]` for what exists now, grey;
+  an option, `[A]`, `[B]`... (any capital letter), neutral; `[proposal]` for what is
+  there only because the AI recommends it and the user has not decided, orange, and
+  `[proposal B]` for an option it recommends. A drawing with no role is settled. The
+  words after the role may be left out (`=== [A]`); brackets further in a caption are
+  its words. Today, and two options, the AI recommending B:
+
+    === [today] Reminded by mail
+    === [A] Reminded by text
+    === [proposal B] Reminded by phone
 
   Mermaid's kinds are written as Mermaid text: those below, and its others, such as
   sequenceDiagram. In a timeline, `:` separates what is on a line, so write 14h05

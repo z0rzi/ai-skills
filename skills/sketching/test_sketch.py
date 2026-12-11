@@ -1327,6 +1327,168 @@ class SideBySideTest(SketchCase):
             self.assertGreaterEqual(figure["width"], 34 * 16)
 
 
+class RolesTest(SketchCase):
+    """A drawing says what it is, in brackets at the head of its caption: what exists today, an option, or what
+    the AI proposes. Its role shows as a badge at its top left, and by its border."""
+
+    # What the owner sees of each drawing: its badge, its caption, and the colour of its border.
+    SEEN = """$$('figure').map(f => ({
+        badge: $('.role', f)?.innerText ?? null,
+        caption: $('figcaption', f)?.innerText ?? null,
+        border: getComputedStyle(f).borderTopColor,
+    }))"""
+
+    def seen(self, page):
+        return page.evaluate(self.SEEN)
+
+    def colour(self, page, expression):
+        """The colour `expression`, a CSS colour, is on the page, as getComputedStyle says it."""
+        return page.evaluate(
+            f"(e => (document.body.append(e), e.style.color = {expression!r}, getComputedStyle(e).color))"
+            "(document.createElement('i'))"
+        )
+
+    @staticmethod
+    def rgb(page, colour):
+        """The red, green and blue of `colour`, a computed colour in any notation, as a pixel painted with it."""
+        return page.evaluate(
+            f"(c => (c.fillStyle = {colour!r}, c.fillRect(0, 0, 1, 1), [...c.getImageData(0, 0, 1, 1).data.slice(0, 3)]))"
+            "(Object.assign(document.createElement('canvas'), {width: 1, height: 1}).getContext('2d'))"
+        )
+
+    @staticmethod
+    def contrast(a, b):
+        """The contrast ratio of two colours, each its red, green and blue."""
+        light = MockupTest.light
+        return max(light(a), light(b)) / min(light(a), light(b))
+
+    def test_today_shows_its_badge_at_the_top_left_a_grey_border_and_muted_content(self):
+        page = self.drawn(f"=== [today] By mail\n{FLOW}=== By card\n{FLOW}")
+
+        today, settled = self.seen(page)
+        self.assertEqual(today["badge"], "today")
+        self.assertEqual(today["caption"], "By mail")
+        self.assertTopLeft(page)
+        # Nothing covers it, the title of its section neither.
+        self.assertTrue(
+            page.evaluate(
+                "(r => document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 4).matches('.role'))"
+                "($('figure .role').getBoundingClientRect())"
+            )
+        )
+        self.assertNotEqual(today["border"], settled["border"])
+        # The drawing is muted; its badge, which says why, is not.
+        muted = page.evaluate(
+            "$$('figure').map(f => getComputedStyle(f.querySelector('svg').parentElement).opacity)"
+        )
+        self.assertLess(float(muted[0]), 1)
+        self.assertEqual(muted[1], "1")
+        self.assertEqual(page.evaluate("getComputedStyle($('figure .role')).opacity"), "1")
+
+    def assertTopLeft(self, page):
+        """Each badge is at the top left of its drawing."""
+        for badge, figure in page.evaluate(
+            "$$('figure .role').map(b => [b, b.closest('figure')].map(e => e.getBoundingClientRect().toJSON()))"
+        ):
+            self.assertLess(abs(badge["left"] - figure["left"] - 20), 20)
+            self.assertLess(abs(badge["top"] - figure["top"]), 20)
+
+    def test_options_show_their_letter_with_the_neutral_border_of_a_settled_drawing(self):
+        page = self.drawn(f"=== [A] By mail\n{FLOW}=== [B] By card\n{FLOW}=== Settled\n{FLOW}")
+
+        a, b, settled = self.seen(page)
+        self.assertEqual([a["badge"], b["badge"], settled["badge"]], ["A", "B", None])
+        self.assertTopLeft(page)
+        self.assertEqual(a["border"], settled["border"])
+        self.assertEqual(b["border"], settled["border"])
+
+    def test_a_proposal_shows_its_badge_and_an_orange_border(self):
+        page = self.drawn(f"=== [proposal B] By card\n{FLOW}=== [proposal] Weekly\n{FLOW}")
+
+        option, alone = self.seen(page)
+        self.assertEqual([option["badge"], alone["badge"]], ["proposal · B", "proposal"])
+        self.assertEqual([option["caption"], alone["caption"]], ["By card", "Weekly"])
+        orange = self.colour(page, "var(--c2)")
+        self.assertEqual([option["border"], alone["border"]], [orange, orange])
+
+    def test_a_drawing_with_no_role_shows_no_badge_and_keeps_its_border(self):
+        plain = self.seen(self.drawn(FLOW))
+
+        page = self.drawn(f"=== [A]\n{FLOW}=== By card\n{FLOW}")
+
+        role_only, settled = self.seen(page)
+        self.assertEqual(settled, {**plain[0], "caption": "By card"})
+        # A role with no caption: the badge alone.
+        self.assertEqual(role_only["badge"], "A")
+        self.assertIn(role_only["caption"], [None, ""])
+
+    def test_brackets_further_in_a_caption_are_part_of_it(self):
+        page = self.drawn(f"=== Price [old]\n{FLOW}")
+
+        (drawing,) = self.seen(page)
+        self.assertEqual(drawing["badge"], None)
+        self.assertEqual(drawing["caption"], "Price [old]")
+
+    def test_an_unknown_role_is_refused_with_the_roles_there_are(self):
+        result = self.refused(f"=== [maybe] By card\n{FLOW}", '"[maybe]"')
+
+        for role in ["[today]", "[A]", "[proposal]", "[proposal B]"]:
+            self.assertIn(role, result.stderr)
+
+    def test_a_role_is_today_a_capital_letter_or_proposal(self):
+        for role in ["a", "Today", "AB", "proposal b", "proposal today", ""]:
+            with self.subTest(role=role):
+                self.refused(f"=== [{role}] By card\n{FLOW}", f'"[{role}]"')
+
+    ROLES = f"=== [today] By mail\n{FLOW}=== [A] By card\n{FLOW}=== [proposal B] By phone\n{FLOW}"
+
+    def test_badges_and_borders_read_in_both_themes(self):
+        page = self.drawn(self.ROLES)
+        seen = {}
+        for theme in ["light", "dark"]:
+            page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+            page.evaluate(
+                "new Promise(resolve => setInterval(() => {"
+                f"  if (matchMedia('(prefers-color-scheme: {theme})').matches) resolve(); }}, 50))"
+            )
+            behind = self.rgb(page, self.colour(page, "var(--card)"))
+            looks = page.evaluate(
+                "$$('figure .role').map(b => { var s = getComputedStyle(b), f = getComputedStyle(b.closest('figure'));"
+                "  return [s.color, s.backgroundColor, f.borderTopColor]; })"
+            )
+            seen[theme] = looks
+            for badge, (words, back, border) in zip(["today", "A", "proposal · B"], looks):
+                with self.subTest(theme=theme, badge=badge):
+                    self.assertGreater(self.contrast(self.rgb(page, words), self.rgb(page, back)), 4.5)
+                    self.assertGreater(self.contrast(self.rgb(page, border), behind), 1.4)
+        self.assertNotEqual(seen["light"], seen["dark"])
+
+    def test_the_changed_word_stays_at_the_top_right_of_a_section_with_roles(self):
+        self.sketch("round", str(self.folder))
+        self.draw(FLOW)
+        self.sketch("round", str(self.folder))
+
+        page = self.drawn(self.ROLES)
+
+        word, section, title = page.evaluate(
+            "(s => [$$('*', $('.title', s)).find(e => e.innerText == 'changed'), s, $('h3', s)]"
+            "  .map(e => e.getBoundingClientRect().toJSON()))"
+            f"({SECTION}('Orders'))"
+        )
+        self.assertAlmostEqual(word["right"], section["right"], delta=2)
+        self.assertGreater(word["left"], title["right"])
+
+    def test_the_roles_of_the_help_are_drawn_with_their_badges(self):
+        help = self.sketch("--help").stdout
+        lines = re.findall(r"^ +(=== \[.*)$", help, re.M)
+
+        page = self.drawn("".join(f"{line}\n{FLOW}" for line in lines))
+
+        self.assertEqual(
+            [drawing["badge"] for drawing in self.seen(page)], ["today", "A", "proposal · B"]
+        )
+
+
 class PlaceTest(SketchCase):
     def test_a_drawing_given_again_takes_the_place_of_the_first(self):
         self.draw("mindmap\n  Prices\n", "--section", "2", "Report")

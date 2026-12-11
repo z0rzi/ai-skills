@@ -86,6 +86,7 @@ async function figures(section, before, wrong) {
   var made = [], lines = 0, next = function () { return section.number + '.' + ++lines; };
   for (var i = 0; i < section.drawings.length; i++) {
     var drawing = section.drawings[i], figure = el('figure', 'fig'), box = el('div'), last = before[i];
+    if (drawing.role) showRole(figure, drawing.role);
     if (drawing.caption) {
       figure.appendChild(el('figcaption', '', esc(drawing.caption)));
       figure.caption = drawing.caption;
@@ -101,6 +102,14 @@ async function figures(section, before, wrong) {
     }
   }
   return made;
+}
+
+// What a drawing is, `role`: what exists today, an option ("A"), or what the AI proposes ("proposal", or
+// "proposal B" for an option it recommends). Its badge says so, and its class gives its border.
+function showRole(figure, role) {
+  var kind = role === 'today' ? 'today' : role.startsWith('proposal') ? 'proposal' : 'option';
+  figure.classList.add(kind);
+  figure.appendChild(el('b', 'role', esc(role.replace(' ', ' · '))));
 }
 
 // The marks of a section, on it and on its line of the story, in words: the questions of the round it serves,
