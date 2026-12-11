@@ -65,7 +65,11 @@ In every form:
 
 - **Open** is a ❓ hole in code, `?` in the kinds that take it, class `open` in a mockup:
   whatever the grilling's sort makes a question, as long as the user has not answered it, and a
-  note they have questioned. The rest is drawn as decided, the other notes included.
+  note they have questioned. The rest is drawn as decided.
+- **A note of the round**, which the user has neither answered nor let pass yet: a drawing on
+  the page only because of it is `[proposal]`. Once they let it pass in silence, it is drawn
+  with no role, its lines marked 🤖. 🤖 marks lines and `[proposal]` a whole drawing: lines you
+  decided inside a proposal carry 🤖 too.
 - **🤖** opens every line of code the AI decided, by the story's rule.
 - **What the last answers changed** shows what it was before, for the user to start reading
   there: `- ` and `+ ` lines in code; elsewhere the old value beside the new one, as a "Was"

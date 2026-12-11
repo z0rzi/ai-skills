@@ -113,7 +113,7 @@ The skills with scripts carry their tests (Python `unittest`, standard library o
 ```sh
 (cd skills/afk && python3 -m unittest test_afk)
 (cd skills/setup-ticket-tracker && python3 -m unittest test_tickets)
-(cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch)   # test_sketch needs Brave, ~4.5 min
+(cd skills/sketching && python3 -m unittest test_draw_sketches test_sketch)   # test_sketch needs Brave, ~6 min
 ```
 
 ## Credits

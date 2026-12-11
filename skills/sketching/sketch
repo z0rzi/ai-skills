@@ -549,10 +549,10 @@ again, it takes the place of the one before. A number removed is retired: it is 
 --asking names the questions of this round asked in this section: they stay, drawn again
 or not, until the next round.
 
-  sketch draw /tmp/session --section 3 "Paid orders" --asking Q7 Q8 <<'EOF'
+  sketch draw /tmp/session --section 3 "Paid orders" --asking Q7 <<'EOF'
   code
     if order.paid:
-      🤖 if order.paid_at > 16:00:
+      🤖 if order.paid_at > [❓ 16:00 · 18:00]:
         ship(order, tomorrow)
       else:
         ship(order, today)
@@ -567,7 +567,7 @@ says the AI decided it. The sections sit in number order under the heading of th
   ## Orders
   - Quotes are left out
   3 Paid orders ship the same day
-  3 🤖 An order paid after 4 pm ships the next day
+  3 🤖 An order paid after the cut-off ships the next day
   4 🤖 A late payment is reminded after 3 days
   EOF
 

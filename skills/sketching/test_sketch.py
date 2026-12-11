@@ -2527,8 +2527,9 @@ class HelpTest(SketchCase):
         )
         paid = page.evaluate(f"{SECTION}('Paid orders').innerText")
         self.assertIn("Q7", paid)
-        # Section 3 draws its subject: both decisions its story lines name are in it.
+        # Section 3 draws its subject: both decisions its story lines name are in it, and Q7 has its place there.
         self.assertIn("ship(order, tomorrow)", paid)
+        self.assertIn("❓ 16:00 · 18:00", self.dashed(page))
         self.assertIn("being redrawn", paid)
         self.assertEqual(self.run_examples("remove"), 2)
 
