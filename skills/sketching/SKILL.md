@@ -22,8 +22,9 @@ fork of you, draws it in the background.
   display, the history source), every decision taken about it drawn inside, in the form that
   suits it: pseudo-code with ❓ holes where it is open, a table of realistic data, a chart, a
   terminal, a mockup made for this grilling.
-- A question being asked is drawn in its subject's section, which shows its Q number: as a ❓
-  hole, or as one panel per option when the options differ by a whole shape.
+- A question being asked is drawn in its subject's section: as a ❓ hole, or as one panel per
+  option when the options differ by a whole shape. Its Q number shows by the section's title and
+  on its decision's story line.
 - 🤖 marks every line the AI decided; the user's own decisions carry no mark. A section drawn
   since the last round says "changed", or "new".
 - Lines are numbered `<section>.<line>`, so the user answers "3.2 no" in the terminal.
@@ -113,9 +114,10 @@ keeps it. So, in this order:
 2. **Copy the Big picture** from the drawer's files in the page's folder, `story.txt` and
    `<N> <title>.txt` for section N, into what is written, under `### Big picture`: the Ticket's
    `## Brief`, or the spec. A paused grilling's Ticket takes it as `## Big picture`, just above
-   its `## Open decisions`. Copy the story as a list, each of its headings in bold: a line that
-   starts with `## ` would end the Ticket's last section. Copy each section's `code` drawings as
-   they are, in a fenced block under the first story line that names it. Describe each mockup
-   in words: what is decided on it, and what is open. When `/implement` starts with nothing
-   written, the same goes in your message before it.
+   its `## Open decisions`. Copy the story as a list, its Q numbers left out and each of its
+   headings in bold: a line that starts with `## ` would end the Ticket's last section. Copy each
+   section's `code` drawings as they are, in a fenced block under the first story line that names
+   it, or under its own title when no line names it. Describe each mockup in words: what is
+   decided on it, and what is open. When `/implement` starts with nothing written, the same goes
+   in your message before it.
 3. **Delete the page**: `sketch delete`, then the page's folder.

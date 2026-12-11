@@ -110,16 +110,16 @@ function showRole(figure, role) {
   figure.appendChild(el('b', 'role', esc(role.replace(' ', ' · '))));
 }
 
-// The marks of a section, on it and on its line of the story, in words: the questions of the round it serves,
-// and whether it was drawn since the round started, "new" when its number was not on the page then. A page
-// that has had no round yet says neither.
-function marksOf(section) {
-  var asking = section ? section.asking : [], since = '';
-  if (section && section.changed && content.round) since = content.round.includes(section.number) ? 'changed' : 'new';
-  return {
-    questions: asking.length ? ' <span class="questions">' + asking.map(esc).join(' ') + '</span>' : '',
-    since: since && ' <span class="since">' + since + '</span>',
-  };
+// The questions of the round asked in a section, or about the decision of a story line.
+function questionsOf(asked) {
+  return asked.length ? ' <span class="questions">' + asked.map(esc).join(' ') + '</span>' : '';
+}
+
+// Whether a section was drawn since the round started, in words on it and on its lines of the story: "new"
+// when its number was not on the page then. A page that has had no round yet says neither.
+function sinceOf(section) {
+  if (!section || !section.changed || !content.round) return '';
+  return ' <span class="since">' + (content.round.includes(section.number) ? 'changed' : 'new') + '</span>';
 }
 
 function numbered(number, words) {
@@ -131,16 +131,16 @@ function titleOf(heading) {
   return heading === null ? '' : '<h2>' + esc(heading) + '</h2>';
 }
 
-// The story, from its headings with their lines, each line tied to the section of its number when there is one,
-// with the marks of that section: lines of one number share them. A line with no number shows its words alone.
-// Drawn again only when it changes.
+// The story, from its headings with their lines, each line tied to the section of its number when there is one.
+// A line shows the questions it names, and whether its section was drawn since the round started: lines of one
+// number share that. A line with no number shows its words alone. Drawn again only when it changes.
 function storyOf(told, byNumber) {
   var html = told.map(function (heading) {
     return titleOf(heading.heading) + heading.lines.map(function (line) {
-      var section = byNumber[line.number], marks = marksOf(section);
+      var section = byNumber[line.number];
       var words = line.number === null ? esc(line.text) : numbered(line.number, line.text);
       if (section) words = '<a href="#section-' + line.number + '">' + words + '</a>';
-      return '<div class="line">' + words + marks.questions + marks.since + '</div>';
+      return '<div class="line">' + words + questionsOf(line.questions) + sinceOf(section) + '</div>';
     }).join('');
   }).join('');
   if (story.from !== html) story.innerHTML = story.from = html;
@@ -197,7 +197,7 @@ async function sectionOf(section, colours, wrong) {
     made.drawings.appendChild(el('div', 'being-redrawn', 'being redrawn'));
     made.appendChild(made.drawings);
   }
-  var marks = marksOf(section), title = '<h3>' + numbered(section.number, section.title) + marks.questions + '</h3>' + marks.since;
+  var title = '<h3>' + numbered(section.number, section.title) + questionsOf(section.asking) + '</h3>' + sinceOf(section);
   if (made.titled !== title) $('.title', made).innerHTML = made.titled = title;
   var from = JSON.stringify([section.drawings, colours]);
   if (made.from !== from) {

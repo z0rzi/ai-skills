@@ -103,6 +103,17 @@ class SketchCase(unittest.TestCase):
         """The value of `expression` in the first drawing written by hand, where `document` is its own."""
         return page.evaluate(f"$('iframe').contentWindow.eval({expression!r})")
 
+    def assert_changed_at_the_top_right(self, page, name):
+        """The section `name` of `page` says "changed" at its top right, after its title and level with it."""
+        word, section, title = page.evaluate(
+            "(s => [$$('*', $('.title', s)).find(e => e.innerText == 'changed'), s, $('h3', s)]"
+            "  .map(e => e.getBoundingClientRect().toJSON()))"
+            f"({SECTION}({name!r}))"
+        )
+        self.assertAlmostEqual(word["right"], section["right"], delta=2)
+        self.assertGreater(word["left"], title["right"])
+        self.assertLess(abs((word["top"] + word["bottom"]) / 2 - (title["top"] + title["bottom"]) / 2), title["height"] / 2)
+
     def three_tall_sections(self):
         """The page, open on three tall sections: Orders, Report and Prices."""
         for number, title in enumerate(["Orders", "Report", "Prices"], 1):
@@ -1468,15 +1479,7 @@ class RolesTest(SketchCase):
         self.draw(FLOW)
         self.sketch("round", str(self.folder))
 
-        page = self.drawn(self.ROLES)
-
-        word, section, title = page.evaluate(
-            "(s => [$$('*', $('.title', s)).find(e => e.innerText == 'changed'), s, $('h3', s)]"
-            "  .map(e => e.getBoundingClientRect().toJSON()))"
-            f"({SECTION}('Orders'))"
-        )
-        self.assertAlmostEqual(word["right"], section["right"], delta=2)
-        self.assertGreater(word["left"], title["right"])
+        self.assert_changed_at_the_top_right(self.drawn(self.ROLES), "Orders")
 
     def test_the_roles_of_the_help_are_drawn_with_their_badges(self):
         help = self.sketch("--help").stdout
@@ -2303,14 +2306,7 @@ class MarksTest(SketchCase):
     def test_the_word_is_at_the_top_right_of_its_section(self):
         self.draw(FLOW, "--section", "2", "Report")
 
-        word, section, title = self.open(self.page).evaluate(
-            "(s => [$$('*', $('.title', s)).find(e => e.innerText == 'changed'), s, $('h3', s)]"
-            "  .map(e => e.getBoundingClientRect().toJSON()))"
-            f"({SECTION}('Report'))"
-        )
-        self.assertAlmostEqual(word["right"], section["right"], delta=2)
-        self.assertGreater(word["left"], title["right"])
-        self.assertLess(abs((word["top"] + word["bottom"]) / 2 - (title["top"] + title["bottom"]) / 2), title["height"] / 2)
+        self.assert_changed_at_the_top_right(self.open(self.page), "Report")
 
     def test_a_page_that_has_had_no_round_yet_says_neither(self):
         fresh = self.folder / "fresh"
@@ -2332,6 +2328,7 @@ class MarksTest(SketchCase):
         plain = self.open(self.page).evaluate(self.LOOKS)
 
         self.draw(FLOW, "--section", "1", "Orders")
+        self.draw("1 Orders by mail\n2 Report weekly\n3 Q7 Prices in euros\n4 Paid by card\n", "--story")
         self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
         self.draw(FLOW, "--section", "4", "Cards")
 
@@ -2347,24 +2344,33 @@ class MarksTest(SketchCase):
         unmarked = plain[5]
         self.assertEqual(looks[4:], [unmarked] * 4)
 
-    def test_a_section_asked_about_and_its_line_show_the_questions_until_the_next_round(self):
+    def test_a_section_asked_about_and_the_line_naming_its_questions_show_them_until_the_next_round(self):
+        self.draw("3 Q7 Q8 Prices in euros\n", "--story")
         result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7", "Q8")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         read = self.read()
-        self.assertEqual([read[2], read[-1]], ["3 Prices in euros Q7 Q8 changed", "3 Prices Q7 Q8 changed"])
+        self.assertEqual([read[0], read[-1]], ["3 Prices in euros Q7 Q8 changed", "3 Prices Q7 Q8 changed"])
 
         self.sketch("round", str(self.folder))
         self.assertNotIn("Q7", self.labels(self.open(self.page)))
 
-    def test_the_lines_of_one_section_show_its_marks_and_a_line_with_none_shows_none(self):
-        self.draw("- Orders only\n3 Prices in euros\n3 🤖 Rounded to the cent\n", "--story")
+    def test_only_the_lines_naming_a_question_show_it_and_the_lines_of_one_section_say_changed(self):
+        self.draw("- Q9 Orders only\n3 Prices in euros\n3 🤖 Q7 Rounded to the cent\n- Paid by card\n", "--story")
         self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
 
         self.assertEqual(
-            self.read()[:3],
-            ["Orders only", "3 Prices in euros Q7 changed", "3 🤖 Rounded to the cent Q7 changed"],
+            self.read(),
+            ["Orders only Q9", "3 Prices in euros changed", "3 🤖 Rounded to the cent Q7 changed", "Paid by card"]
+            + ["1 Orders", "2 Report", "3 Prices Q7 changed"],
         )
+
+    def test_a_line_naming_its_questions_and_no_decision_is_an_error(self):
+        result = self.draw("3 Q7 Q8\n", "--story")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"3 Q7 Q8"', result.stderr)
+        self.assertEqual(self.read()[0], "1 Orders by mail")
 
     def test_a_section_drawn_again_keeps_the_questions_of_the_round(self):
         self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")

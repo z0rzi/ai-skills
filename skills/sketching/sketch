@@ -43,17 +43,21 @@ ROLE = re.compile(r"today|[A-Z]|proposal(?: [A-Z])?")
 # The number of a section, which the lines of the story name.
 NUMBER = re.compile(r"[1-9][0-9]*")
 # The lines of a story: a heading, or a decision with the number of the section it shows in, or a dash when it
-# has none.
+# has none. After the number or the dash come the 🤖 of a decision the AI took, if any, and the questions asked
+# about it, if any.
 HEADING = re.compile(r"##[ \t]+(\S.*)")
-DECISION = re.compile(rf"({NUMBER.pattern}|-)[ \t]+(\S.*)")
 QUESTION = re.compile(rf"Q{NUMBER.pattern}")
+DECISION = re.compile(
+    rf"(?P<number>{NUMBER.pattern}|-)[ \t]+(?P<robot>🤖[ \t]+)?(?P<questions>(?:{QUESTION.pattern}[ \t]+)*)"
+    rf"(?!{QUESTION.pattern}(?:[ \t]|$))(?P<text>\S.*)"
+)
 
 PAGE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src file: data: 'unsafe-inline' 'unsafe-eval'">
-<title>Sketch</title>
+<title>Big picture</title>
 <style id="base">
 {base_css}
 </style>
@@ -114,15 +118,16 @@ class Page:
     Its content is the Big picture: its `story`, its `sections` in number order, and the numbers
     `retired` with the sections removed. The story is a list of headings, each with its lines; the
     first has no heading when lines come before any. A line has the number of the section it shows
-    in, several lines may have the same, and a line with nothing to draw has none. A section is
-    `changed` when it was drawn since the round started, `asking` holds the questions of the round it
-    serves, and it is `redrawing` from `sketch redrawing` until it is drawn again. Once a round has
-    started on the page, `round` holds the numbers of the sections on it then: a section drawn since
-    is new when its number is not there.
+    in, several lines may have the same, and a line with nothing to draw has none; its `questions`
+    are those of the round asked about its decision. A section is `changed` when it was drawn since
+    the round started, `asking` holds the questions of the round asked in it, and it is `redrawing`
+    from `sketch redrawing` until it is drawn again. Once a round has started on the page, `round`
+    holds the numbers of the sections on it then: a section drawn since is new when its number is
+    not there.
     """
 
     CONTENT = "content = "
-    EMPTY = {"story": None, "sections": [], "retired": []}
+    EMPTY = {"story": None, "sections": [], "retired": [], "round": None}
 
     def __init__(self, folder):
         folder = folder.resolve()
@@ -212,8 +217,9 @@ def read_story(text):
         elif decision := DECISION.fullmatch(line):
             if not story:
                 story.append({"heading": None, "lines": []})
-            shown_in = None if decision[1] == "-" else int(decision[1])
-            story[-1]["lines"].append({"number": shown_in, "text": decision[2]})
+            shown_in = None if decision["number"] == "-" else int(decision["number"])
+            text = ("🤖 " if decision["robot"] else "") + decision["text"]
+            story[-1]["lines"].append({"number": shown_in, "text": text, "questions": decision["questions"].split()})
         elif line:
             raise Refused(f'"{line}" is no line of a story: "## <heading>", "<N> <decision>" or "- <decision>"')
     if not story:
@@ -252,7 +258,7 @@ def sections_on_page(numbers, content):
 
 def put(section, sections):
     """Puts `section` among `sections`, over the one with its number if there is one. The questions
-    that one serves stay until the round ends."""
+    asked in that one stay until the round ends."""
     for old in sections:
         if old["number"] == section["number"]:
             asked = sorted({*old["asking"], *section["asking"]}, key=lambda q: int(q[1:]))
@@ -378,6 +384,9 @@ def command_round(args):
         for section in content["sections"]:
             section["changed"] = False
             section["asking"] = []
+        for heading in content["story"] or []:
+            for line in heading["lines"]:
+                line["questions"] = []
         content["round"] = [section["number"] for section in content["sections"]]
 
 
@@ -403,8 +412,9 @@ HELP_DRAWINGS = """\
 drawings:
   `sketch draw` reads them on standard input. The first word of a drawing is its
   kind. A line `=== <caption>` starts a drawing; the caption may be left out, and
-  so may the line when there is only one drawing. Drawings given together are side
-  by side, for options or a before and after.
+  so may the line when there is only one drawing. Drawings given together, for
+  options or a before and after, sit side by side when each has room, about 60
+  characters of code, and one under the other otherwise.
 
   A caption may start with the role of its drawing, in brackets, which the page shows
   as a badge at its top left and by its border: `[today]` for what exists now, grey;
@@ -562,13 +572,15 @@ or not, until the next round.
 --story draws the story, over the one before, under `## <heading>` lines if it has some: a
 line per decision, `<N> <decision>` when it shows in section N, `- <decision>` when it has
 nothing to draw. Several lines may name the same section. 🤖 after the number or the dash
-says the AI decided it. The sections sit in number order under the heading of their first line.
+says the AI decided it. After both, a line names the questions of the round asked about its
+decision, `Q7 Q8`, which it shows until the next round: a decision cannot start with one. The
+sections sit in number order under the heading of their first line.
 
   sketch draw /tmp/session --story <<'EOF'
   ## Orders
   - Quotes are left out
   3 Paid orders ship the same day
-  3 🤖 An order paid after the cut-off ships the next day
+  3 Q7 An order paid after the cut-off ships the next day
   4 🤖 A late payment is reminded after 3 days
   EOF
 
