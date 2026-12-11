@@ -44,9 +44,10 @@ section.redrawing figure.fig { opacity: .45 }
 figure.fig { flex: 1 1 34em; min-width: 0; margin: 0; border: 2px solid var(--muted) }
 figcaption { font-weight: 600; margin-bottom: 12px }
 /* What a drawing is, by its border and by a badge on it at its top left: what exists today, grey, with its
-   content muted; an option, neutral as a drawing with no role, which is settled; what the AI proposes, orange. */
+   caption muted and its content in its own colours, to be read as well as the rest; an option, neutral as a
+   drawing with no role, which is settled; what the AI proposes, orange. */
 figure.today { border-color: color-mix(in srgb, var(--muted) 45%, var(--card)) }
-figure.today > :not(.role) { opacity: .55; filter: grayscale(1) }
+figure.today figcaption { color: var(--muted) }
 figure.proposal { border-color: var(--c2) }
 .role { position: absolute; top: 0; left: 14px; transform: translateY(-50%); padding: 0 8px; border: 2px solid; border-color: inherit; border-radius: 999px; background: var(--card); color: var(--fg); font-size: .8rem; font-weight: 700; line-height: 1.5; white-space: nowrap }
 figure.today .role { color: var(--muted) }

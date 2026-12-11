@@ -4,6 +4,7 @@ Run from this folder: python3 -m unittest test_sketch
 The first run needs the network, for the copy of Mermaid the command keeps on the machine.
 """
 
+import colorsys
 import os
 import re
 import shutil
@@ -1373,7 +1374,7 @@ class RolesTest(SketchCase):
         light = MockupTest.light
         return max(light(a), light(b)) / min(light(a), light(b))
 
-    def test_today_shows_its_badge_at_the_top_left_a_grey_border_and_muted_content(self):
+    def test_today_shows_its_badge_at_the_top_left_and_a_grey_border(self):
         page = self.drawn(f"=== [today] By mail\n{FLOW}=== By card\n{FLOW}")
 
         today, settled = self.seen(page)
@@ -1388,13 +1389,84 @@ class RolesTest(SketchCase):
             )
         )
         self.assertNotEqual(today["border"], settled["border"])
-        # The drawing is muted; its badge, which says why, is not.
-        muted = page.evaluate(
-            "$$('figure').map(f => getComputedStyle(f.querySelector('svg').parentElement).opacity)"
-        )
-        self.assertLess(float(muted[0]), 1)
-        self.assertEqual(muted[1], "1")
-        self.assertEqual(page.evaluate("getComputedStyle($('figure .role')).opacity"), "1")
+
+    # Code with a word of each kind: a keyword, a number, a string, a call, plain text and a comment.
+    WORDS_OF_EACH_KIND = 'code\n  if total > 100:  # a big order\n    name = "Durand"\n    ship(order)\n'
+
+    # From a picture of the page: for each drawing, the colours seen in the box of its caption, then in that of each
+    # of `words` in its code (the first piece of text holding it as a whole word, null if none does), the most seen
+    # first.
+    COLOURS_IN = """(async (picture, words) => {
+        var image = new Image();
+        image.src = 'data:image/png;base64,' + picture;
+        await image.decode();
+        var canvas = document.createElement('canvas'), pen = canvas.getContext('2d');
+        [canvas.width, canvas.height] = [image.width, image.height];
+        pen.drawImage(image, 0, 0);
+        var scale = image.width / innerWidth;
+        var colours = r => {
+            var pixels = pen.getImageData(r.x * scale, r.y * scale, r.width * scale, r.height * scale).data, seen = {};
+            for (var i = 0; i < pixels.length; i += 4) {
+                var colour = pixels.slice(i, i + 3).join();
+                seen[colour] = (seen[colour] || 0) + 1;
+            }
+            return Object.keys(seen).sort((a, b) => seen[b] - seen[a]).map(c => c.split(',').map(Number));
+        };
+        var box = (f, w) => {
+            var walk = document.createTreeWalker(f, NodeFilter.SHOW_TEXT), node, found;
+            var whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}_])' + w.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')
+                + '(?![\\\\p{L}\\\\p{M}\\\\p{N}_])', 'u');
+            while ((node = walk.nextNode()))
+                if (node.parentElement.closest('.src') && (found = whole.exec(node.data))) {
+                    var range = document.createRange();
+                    range.setStart(node, found.index);
+                    range.setEnd(node, found.index + w.length);
+                    return range.getBoundingClientRect();
+                }
+        };
+        return $$('figure').map(f => [$('figcaption', f).getBoundingClientRect(), ...words.map(w => box(f, w))]
+            .map(r => r ? colours(r) : null));
+    })"""
+
+    def ink(self, page, words):
+        """For each drawing of `page`, as the owner sees them, the ink of its caption then of each of `words` in its
+        code, each with what is behind it: the colour most seen in its box, and the one seen there that stands out
+        the most from it."""
+        picture = page.send("Page.captureScreenshot")["data"]
+        drawings = page.evaluate(f"{self.COLOURS_IN}({picture!r}, {words!r})")
+        for boxes in drawings:
+            self.assertNotIn(None, boxes, f"not all of {words} are in the code")
+        return [
+            [(max(colours, key=lambda colour: self.contrast(colour, colours[0])), colours[0]) for colours in boxes]
+            for boxes in drawings
+        ]
+
+    def test_today_code_keeps_the_colours_of_a_drawing_with_no_role_and_reads_in_both_themes(self):
+        page = self.drawn(f"=== [today] By mail\n{self.WORDS_OF_EACH_KIND}=== By card\n{self.WORDS_OF_EACH_KIND}")
+        page.send("Emulation.setDeviceMetricsOverride", width=1600, height=1000, deviceScaleFactor=2, mobile=False)
+        coloured = ["if", "100", '"Durand"', "ship"]
+        plain = ["total", "# a big order"]
+
+        for theme in ["light", "dark"]:
+            page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+            page.evaluate(
+                "new Promise(resolve => setInterval(() => {"
+                f"  if (matchMedia('(prefers-color-scheme: {theme})').matches) resolve(); }}, 50))"
+            )
+            (caption, *today), (_, *settled) = self.ink(page, coloured + plain)
+            for word, (ink, _), (settled_ink, _) in zip(coloured, today, settled):
+                with self.subTest(theme=theme, word=word):
+                    hue, saturation, _ = colorsys.rgb_to_hsv(*(c / 255 for c in ink))
+                    settled_hue, settled_saturation, _ = colorsys.rgb_to_hsv(*(c / 255 for c in settled_ink))
+                    self.assertLess(min(abs(hue - settled_hue), 1 - abs(hue - settled_hue)), 0.03, (ink, settled_ink))
+                    self.assertGreater(saturation, 0.8 * settled_saturation, (ink, settled_ink))
+            # The caption, muted, the plain text and the comments: each as readable as with no role.
+            for words, (ink, behind) in zip(["caption", *plain], [caption, *today[len(coloured):]]):
+                with self.subTest(theme=theme, words=words):
+                    self.assertGreaterEqual(self.contrast(ink, behind), 4.5, (ink, behind))
+            self.assertEqual(
+                page.evaluate("getComputedStyle($('figure figcaption')).color"), self.colour(page, "var(--muted)")
+            )
 
     def assertTopLeft(self, page):
         """Each badge is at the top left of its drawing."""
