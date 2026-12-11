@@ -408,10 +408,12 @@ drawings:
   In a terminal, what the user types starts with `>`, and the rest is the agent's.
   `?` can be in front of any line there. A `+` is part of the text, as in a diff.
 
-  `code` is pseudo-code, which the page colours. `[❓ <options>]` is a hole: what is
-  still open there. 🤖 in front of a line says the AI decided it; `- ` and `+ ` show a
-  line removed and added. The lines of code, the rows of tables and the lines of
-  terminals are numbered <section>.<line>, across the drawings of the section.
+  `code` is pseudo-code, which the page colours like code, in English, French or SQL in
+  capitals: keywords (`si`, `INSERT`), common verbs (`supprimé`, `delete`), calls, properties,
+  operators, strings, numbers and comments. `[❓ <options>]` is a hole: what is still open
+  there. 🤖 in front of a line says the AI decided it; `- ` and `+ ` show a line removed
+  and added. The lines of code, the rows of tables and the lines of terminals are numbered
+  <section>.<line>, across the drawings of the section.
 
   A drawing that fits no other kind is written by hand, which is slower: `html`, then HTML
   with its own styles and scripts, which do not reach the other drawings. The colours of the

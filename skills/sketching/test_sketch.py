@@ -734,22 +734,91 @@ class TerminalTest(SketchCase):
 class CodeTest(SketchCase):
     """Pseudo-code, coloured by the page, with its holes, its 🤖 lines and its diff."""
 
-    def test_keywords_strings_numbers_and_comments_have_colours_of_their_own_in_both_themes(self):
-        page = self.drawn('code Late payment\n  if total > 100:  # a big order\n    name = "Durand"\n')
+    def test_each_kind_of_word_has_a_colour_of_its_own_in_both_themes(self):
+        page = self.drawn('code Late payment\n  if total > 100:  # a big order\n    name = "Durand"\n'
+                          '    send ship(order).date\n')
 
         self.assertIn("Late payment", self.labels(page))
+        # A keyword, a number, a string, a comment, plain text, an action, a call, a property and an operator.
+        words = ["if", "100", '"Durand"', "# a big order", "total", "send", "ship", "date", ">"]
         seen = {}
         for theme in ["light", "dark"]:
             page.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
-            # The words on their own, and the line they are in for the colour of the rest.
-            seen[theme] = page.evaluate(
-                "['if', '100', '\"Durand\"', '# a big order', 'if total > 100:  # a big order']"
-                "  .map(w => getComputedStyle($$('.drawings *').findLast(e => e.innerText == w)).color)"
-            )
+            seen[theme] = self.coloured(page, *words)
             with self.subTest(theme=theme):
-                self.assertEqual(len(set(seen[theme])), 5, seen[theme])
+                self.assertEqual(len(set(seen[theme])), len(words), dict(zip(words, seen[theme])))
         for light, dark in zip(seen["light"], seen["dark"]):
             self.assertNotEqual(light, dark)
+
+    # Each of `words` as the owner sees it in the code: the first piece of the code that holds it as a whole
+    # word, as it is coloured (a word coloured alone, or a run of plain text), and the colour it shows.
+    COLOURED = """(words => words.map(w => {
+        var walk = document.createTreeWalker($('.drawings'), NodeFilter.SHOW_TEXT), node;
+        var whole = new RegExp('(?<![\\\\p{L}\\\\p{M}\\\\p{N}_])' + w.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')
+            + '(?![\\\\p{L}\\\\p{M}\\\\p{N}_])', 'u');
+        while ((node = walk.nextNode()))
+            if (node.parentElement.closest('.src') && whole.test(node.data))
+                return [node.data, getComputedStyle(node.parentElement).color];
+    }))"""
+
+    def pieces(self, page, *words):
+        """The piece of the code each of `words` is in, and its colour."""
+        found = page.evaluate(f"{self.COLOURED}({list(words)!r})")
+        self.assertNotIn(None, found, f"not all of {words} are in the code")
+        return found
+
+    def coloured(self, page, *words):
+        """The colour the owner sees on each of `words` in the code."""
+        return [colour for _, colour in self.pieces(page, *words)]
+
+    def test_french_control_words_are_keywords_as_their_english_counterparts_are(self):
+        page = self.drawn("code\n  si x:\n  sinon:\n  pour chaque y dans z:\n  quand w\n  tant que v\n"
+                          "  if x:\n  else:\n  for each y in z:\n  when w\n  while v\n")
+
+        french = self.coloured(page, "si", "sinon", "pour", "chaque", "dans", "quand", "tant que")
+        english = self.coloured(page, "if", "else", "for", "each", "in", "when", "while")
+        plain, = self.coloured(page, "x")
+
+        self.assertEqual(set(french), set(english))
+        self.assertEqual(len(set(french)), 1, french)
+        self.assertNotEqual(french[0], plain)
+
+    def test_sql_keywords_in_capitals_are_keywords_and_a_capitalised_word_of_prose_is_not(self):
+        page = self.drawn("code\n  if x:\n    INSERT runs(runid UNIQUE, name)\n  Insert the run once\n")
+
+        keyword, insert, unique, prose, plain = self.coloured(page, "if", "INSERT", "UNIQUE", "Insert", "x")
+
+        self.assertEqual([insert, unique], [keyword] * 2)
+        self.assertEqual(prose, plain)
+
+    def test_a_verb_of_pseudo_code_is_an_action_and_the_control_word_after_it_a_keyword(self):
+        page = self.drawn("code\n  if x:\n    supprimé quand le batch a 30 jours\n")
+
+        keyword, action, when, plain = self.coloured(page, "if", "supprimé", "quand", "batch")
+
+        self.assertEqual(when, keyword)
+        self.assertNotIn(action, [keyword, plain])
+
+    def test_a_name_before_a_bracket_is_a_call_and_a_name_after_a_dot_a_property(self):
+        page = self.drawn("code\n  if x:\n    rythme = historique(algo).durées / 2\n")
+
+        found = self.pieces(page, "if", "historique", "durées", "rythme")
+
+        # Each is coloured whole: an accented letter is part of its word.
+        self.assertEqual([text for text, _ in found[1:3]], ["historique", "durées"])
+        self.assertEqual(len({colour for _, colour in found}), 4, found)
+
+    def test_operators_and_arrows_are_coloured_and_the_names_around_them_left_plain(self):
+        page = self.drawn("code\n  fin = maintenant + 1\n  → if x > 0\n  une mise-à-jour et/ou rien\n")
+
+        found = self.pieces(page, "=", "+", "→", ">", "fin", "maintenant", "x", "mise-à-jour", "et/ou")
+
+        operators, names = [c for _, c in found[:4]], [c for _, c in found[4:]]
+        self.assertEqual(len(set(operators)), 1, found)
+        self.assertEqual(len(set(names)), 1, found)
+        self.assertNotEqual(operators[0], names[0])
+        # Each name is a piece of plain text of its own: no colour goes over it, nor into it.
+        self.assertEqual([text for text, _ in found[4:7]], ["fin", "maintenant", "x"])
 
     def test_a_hole_shows_its_options_whole_brackets_in_it_included(self):
         page = self.drawn("code\n  wait = [❓ 0 · 3 · 7 days]\n  pick([❓ list[0] · list[-1]])  # first or last\n")

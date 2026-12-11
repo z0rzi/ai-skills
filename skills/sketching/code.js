@@ -1,21 +1,69 @@
 // Pseudo-code, coloured by a tokenizer that knows no language in particular.
 
-// The keywords of common languages, in any case: pseudo-code writes "If" as well as "if".
+// The keywords of common languages and of pseudo-code in French, in any case: pseudo-code writes "If" as well as
+// "if". `tant que` is a keyword of two words, read whole by TOKEN; `lorsqu` is `lorsque` before an apostrophe.
 var KEYWORDS = new Set((
   'if else elif then end for foreach each while do loop in of return def fn func function let const var ' +
   'class new import from export and or not is match case when switch default break continue yield async ' +
-  'await try catch except finally raise throw with as unless true false null nil none this self'
+  'await try catch except finally raise throw with as unless true false null nil none this self ' +
+  'si sinon alors pour chaque dans quand lorsque lorsqu retourner retourne renvoyer renvoie et ou non vrai faux nul'
 ).split(' '));
 
+// The keywords of SQL not in KEYWORDS, in capitals only: `Insert` in a sentence is a word of prose.
+var SQL = new Set((
+  'SELECT INSERT INTO VALUES UPDATE SET DELETE WHERE LIKE BETWEEN EXISTS JOIN LEFT RIGHT INNER OUTER ON ' +
+  'GROUP BY ORDER HAVING LIMIT OFFSET DISTINCT UNION ALL ASC DESC CREATE ALTER DROP TABLE INDEX VIEW UNIQUE ' +
+  'PRIMARY FOREIGN KEY REFERENCES CASCADE CONSTRAINT RETURNING CONFLICT NOTHING MERGE TRUNCATE BEGIN COMMIT ROLLBACK'
+).split(' '));
+
+// The verbs pseudo-code is written with, in French and English: what is done to the data. A fixed list of the
+// common ones, in the forms they are written in, in small letters: `Insert` starts a sentence of prose. A French
+// verb of the first group is given by its stem: `supprim` is `supprimer` and `supprimé`, `supprimée`, `supprimés`,
+// `supprimées`.
+var ACTIONS = new Set([
+  ...(
+    'supprim cré envoy purg enregistr ajout modifi calcul recalcul vérifi valid charg sauvegard archiv notifi ' +
+    'relanc lanc annul bloqu débloqu stock insér récupér import export migr déplac copi remplac publi nettoy ' +
+    'marqu génér filtr tri fusionn renomm appel rejet accept incrément déclench planifi'
+  ).split(' ').flatMap(function (stem) { return ['er', 'é', 'ée', 'és', 'ées'].map(function (end) { return stem + end; }); }),
+  ...(
+    'écrire écrit écrite écrits écrites écrivent supprime suppriment crée créent ajoute ajoutent envoie envoient ' +
+    'enregistre enregistrent relance relancent insère modifie notifie annule récupère calcule déclenche ' +
+    'vérifie lance bloque stocke trie'
+  ).split(' '),
+  ...(
+    'insert delete remove create write send purge update save store load fetch add push emit notify log print ' +
+    'compute calculate validate check retry cancel reset clear flush append copy move rename schedule trigger ' +
+    'publish import export upsert merge replace sort filter archive lock unlock enqueue'
+  ).split(' ').flatMap(englishForms),
+  ...'sent wrote written emitted emitting logged logging'.split(' '),
+]);
+
+// The forms an English verb is written in: `copy`, `copies`, `copied`, `copying`. An irregular verb gets a form
+// no one writes, `sended`, which does no harm; its own forms are listed apart.
+function englishForms(verb) {
+  var stem = verb.replace(/e$/, ''), y = /[^aeiou]y$/.test(verb), root = verb.slice(0, -1);
+  return [verb, y ? root + 'ies' : /(s|sh|ch|x)$/.test(verb) ? verb + 'es' : verb + 's', y ? root + 'ied' : stem + 'ed', stem + 'ing'];
+}
+
+// A letter, of any alphabet and accented or not, or a digit or `_`: what a word is made of.
+var LETTER = /[\p{L}\p{M}\p{N}_]/.source;
+// A word: `durées`, and `mise-à-jour` or `et/ou`, whose `-` and `/` join letters and are no operators.
+var WORD = '[\\p{L}_]' + LETTER + '*(?:[-/]\\p{L}' + LETTER + '*)*';
+
 // The words of a line, in order: spaces, a comment to the end of the line (`#` or `//` on their own),
-// a string, a number, a word, or any other character.
+// a string, a number, `tant que`, a word, an operator or an arrow, or any other character. `!` is one only in
+// `!=`: alone, it ends a sentence as often.
 var TOKEN = new RegExp([
   /(\s+)/.source,
   /((?<!\S)(?:#|\/\/)(?!\S).*)/.source,
   // A quote in a word is an apostrophe: "don't".
-  /("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|(?<![\p{L}\p{N}_])'(?:\\.|[^'\\])*')/.source,
+  /("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|(?<![\p{L}\p{M}\p{N}_])'(?:\\.|[^'\\])*')/.source,
   /(\d[\d_]*(?:\.\d+)?)/.source,
-  /([\p{L}_][\p{L}\p{N}_]*)/.source,
+  // `tant qu'il` as well.
+  '((?<!' + LETTER + ")[Tt]ant\\s+qu(?:e(?!" + LETTER + ")|(?=['’])))",
+  '(' + WORD + ')',
+  /(!=+|[-+*\/%=<>→←↔⇒⇐⇔≠≤≥≈×÷])/.source,
   /(.)/.source,
 ].join('|'), 'guy');
 
@@ -28,13 +76,30 @@ function codeOf(code, number) {
       made.append(el('span', 'hole', esc('❓ ' + part.hole)));
       return;
     }
-    for (var [token, , isComment, string, number, word] of part.text.matchAll(TOKEN)) {
+    var before = '';
+    for (var match of part.text.matchAll(TOKEN)) {
+      var [token, , isComment, string, numeral, tantQue, word, operator] = match;
       comment = comment || Boolean(isComment);
-      var kind = comment ? 'comment' : string ? 'string' : number ? 'numeral' : word && KEYWORDS.has(word.toLowerCase()) ? 'keyword' : '';
+      var kind = comment ? 'comment' : string ? 'string' : numeral ? 'numeral' : tantQue ? 'keyword'
+        : operator ? 'operator' : word ? kindOfWord(word, before, part.text[match.index + token.length]) : '';
       made.append(kind ? el('span', kind, esc(token)) : token);
+      before = token;
     }
   });
   return made;
+}
+
+// What the word `word` is, in code, from itself and the words written right before and after it: a function
+// called, `name(`, a property, `.name`, a keyword, a verb of pseudo-code, or a plain word ('').
+// A name after a dot is never a keyword: `order.end`. A keyword before a bracket is one: `if(`.
+// A word whose accents are written apart from their letters, `e` and U+0301, is read as one written whole, `é`.
+function kindOfWord(word, before, after) {
+  word = word.normalize('NFC');
+  var lower = word.toLowerCase();
+  if (before === '.') return after === '(' ? 'call' : 'property';
+  if (KEYWORDS.has(lower) || SQL.has(word)) return 'keyword';
+  if (after === '(') return 'call';
+  return ACTIONS.has(word) ? 'action' : '';
 }
 
 // The line `code`, numbered `number`, cut into its text and its holes. A hole may hold brackets of its own.
