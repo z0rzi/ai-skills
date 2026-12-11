@@ -38,9 +38,10 @@ SEPARATOR = re.compile(r"^===(?:[ \t]+(.*))?$", re.M)
 
 # The number of a section, and of its line in the story.
 NUMBER = re.compile(r"[1-9][0-9]*")
-# The lines of a story: a heading, or a decision with its number.
+# The lines of a story: a heading, or a decision with the number of the section it shows in, or a dash when it
+# has none.
 HEADING = re.compile(r"##[ \t]+(\S.*)")
-DECISION = re.compile(rf"({NUMBER.pattern})[ \t]+(\S.*)")
+DECISION = re.compile(rf"({NUMBER.pattern}|-)[ \t]+(\S.*)")
 QUESTION = re.compile(rf"Q{NUMBER.pattern}")
 
 PAGE = """<!DOCTYPE html>
@@ -108,10 +109,12 @@ class Page:
 
     Its content is the Big picture: its `story`, its `sections` in number order, and the numbers
     `retired` with the sections removed. The story is a list of headings, each with its lines; the
-    first has no heading when lines come before any. A section is `changed` when it was drawn since
-    the round started, `asking` holds the questions of the round it serves, and it is `redrawing` from
-    `sketch redrawing` until it is drawn again. Once a round has started on the page, `round` holds the
-    numbers of the sections on it then: a section drawn since is new when its number is not there.
+    first has no heading when lines come before any. A line has the number of the section it shows
+    in, several lines may have the same, and a line with nothing to draw has none. A section is
+    `changed` when it was drawn since the round started, `asking` holds the questions of the round it
+    serves, and it is `redrawing` from `sketch redrawing` until it is drawn again. Once a round has
+    started on the page, `round` holds the numbers of the sections on it then: a section drawn since
+    is new when its number is not there.
     """
 
     CONTENT = "content = "
@@ -192,23 +195,22 @@ def read_story(text):
         elif decision := DECISION.fullmatch(line):
             if not story:
                 story.append({"heading": None, "lines": []})
-            story[-1]["lines"].append({"number": int(decision[1]), "text": decision[2]})
+            shown_in = None if decision[1] == "-" else int(decision[1])
+            story[-1]["lines"].append({"number": shown_in, "text": decision[2]})
         elif line:
-            raise Refused(f'"{line}" is no line of a story: "## <heading>" or "<N> <decision>"')
+            raise Refused(f'"{line}" is no line of a story: "## <heading>", "<N> <decision>" or "- <decision>"')
     if not story:
         raise Refused("no story on standard input")
-    for given, what in [
-        (story_numbers(story), "a number is one decision"),
-        (story_headings(story), "a heading is one place"),
-    ]:
-        twice = [one for one in given if given.count(one) > 1]
-        if twice:
-            raise Refused(f"{twice[0]} twice in the story: {what}")
+    headings = story_headings(story)
+    twice = [heading for heading in headings if headings.count(heading) > 1]
+    if twice:
+        raise Refused(f"{twice[0]} twice in the story: a heading is one place")
     return story
 
 
 def story_numbers(story):
-    return [line["number"] for heading in story for line in heading["lines"]]
+    """The numbers of the sections the lines of `story` show in."""
+    return [line["number"] for heading in story for line in heading["lines"] if line["number"] is not None]
 
 
 def story_headings(story):
@@ -524,13 +526,16 @@ or not, until the next round.
       ship(order, today)
   EOF
 
---story draws the story, over the one before: a line `<N> <decision>` per decision, tied to
-section N, under `## <heading>` lines if it has some. 🤖 after the number says the AI
-decided it. The sections sit in number order under the heading of their line.
+--story draws the story, over the one before, under `## <heading>` lines if it has some: a
+line per decision, `<N> <decision>` when it shows in section N, `- <decision>` when it has
+nothing to draw. Several lines may name the same section. 🤖 after the number or the dash
+says the AI decided it. The sections sit in number order under the heading of their first line.
 
   sketch draw /tmp/session --story <<'EOF'
   ## Orders
+  - Quotes are left out
   3 Paid orders ship the same day
+  3 🤖 An order paid after 4 pm ships the next day
   4 🤖 A late payment is reminded after 3 days
   EOF
 

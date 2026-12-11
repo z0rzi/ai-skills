@@ -124,12 +124,14 @@ function titleOf(heading) {
   return heading === null ? '' : '<h2>' + esc(heading) + '</h2>';
 }
 
-// The story, from its headings with their lines, each line tied to the section of its number when there is one.
+// The story, from its headings with their lines, each line tied to the section of its number when there is one,
+// with the marks of that section: lines of one number share them. A line with no number shows its words alone.
 // Drawn again only when it changes.
 function storyOf(told, byNumber) {
   var html = told.map(function (heading) {
     return titleOf(heading.heading) + heading.lines.map(function (line) {
-      var section = byNumber[line.number], marks = marksOf(section), words = numbered(line.number, line.text);
+      var section = byNumber[line.number], marks = marksOf(section);
+      var words = line.number === null ? esc(line.text) : numbered(line.number, line.text);
       if (section) words = '<a href="#section-' + line.number + '">' + words + '</a>';
       return '<div class="line">' + words + marks.questions + marks.since + '</div>';
     }).join('');
@@ -138,16 +140,23 @@ function storyOf(told, byNumber) {
   return story;
 }
 
-// The headings below the story, each with the numbers of its sections: those of its lines. The sections
-// with no line go with those under no heading, at the end if all lines have one.
+// The headings below the story, each with the numbers of its sections: those of its lines, but for a number
+// a line under a heading above already has. The sections with no line go with those under no heading, at the
+// end if no section is under none.
 function headingsOf(content) {
-  var headings = (content.story || []).map(function (heading) {
-    return { heading: heading.heading, numbers: heading.lines.map(function (line) { return line.number; }) };
-  });
-  var told = headings.flatMap(function (heading) { return heading.numbers; });
+  var headings = [], told = [];
+  for (var heading of content.story || []) {
+    var numbers = [];
+    for (var line of heading.lines) {
+      if (line.number === null || told.includes(line.number)) continue;
+      told.push(line.number);
+      numbers.push(line.number);
+    }
+    headings.push({ heading: heading.heading, numbers: numbers });
+  }
   var untold = content.sections.map(function (s) { return s.number; }).filter(function (n) { return !told.includes(n); });
   if (untold.length) {
-    var none = headings.find(function (heading) { return heading.heading === null; });
+    var none = headings.find(function (heading) { return heading.heading === null && heading.numbers.length; });
     if (!none) headings.push(none = { heading: null, numbers: [] });
     none.numbers.push(...untold);
   }

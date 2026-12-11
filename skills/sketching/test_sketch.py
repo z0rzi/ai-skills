@@ -1355,6 +1355,10 @@ class StoryTest(SketchCase):
     def story(self, page):
         return page.evaluate("$('.story').innerText").splitlines()
 
+    def links(self, page):
+        """The story lines that take the owner to a section."""
+        return page.evaluate("$$('.story a').map(a => a.innerText)")
+
     def titles(self, page):
         """The headings and section titles below the story, from top to bottom."""
         return page.evaluate("$$('h2, h3').filter(h => !h.closest('.story')).map(h => h.innerText)")
@@ -1397,6 +1401,14 @@ class StoryTest(SketchCase):
         page = self.open(result.stdout.strip())
         self.assertEqual(self.titles(page), ["Delivery", "3 Lyon", "Money", "1 Discount", "2 Rounding"])
 
+    def test_a_section_named_under_two_headings_sits_under_the_heading_of_its_first_line(self):
+        self.draw("## Delivery\n3 Shipped from Lyon\n2 Rounded to the cent\n## Money\n2 Rounded down\n1 Discount\n", "--story")
+        for number, title in [(3, "Lyon"), (1, "Discount"), (2, "Rounding")]:
+            result = self.draw(FLOW, "--section", str(number), title)
+
+        page = self.open(result.stdout.strip())
+        self.assertEqual(self.titles(page), ["Delivery", "2 Rounding", "3 Lyon", "Money", "1 Discount"])
+
     def test_a_line_with_no_section_and_a_section_with_no_line_are_both_shown(self):
         self.draw(FLOW, "--section", "5", "Late fees")
         self.draw(FLOW, "--section", "1", "Discount")
@@ -1405,7 +1417,23 @@ class StoryTest(SketchCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         page = self.open(result.stdout.strip())
         self.assertIn("3 Shipped from Lyon", self.story(page))
-        self.assertEqual(page.evaluate("$$('.story a').map(a => a.innerText)"), ["1 Discount before tax"])
+        self.assertEqual(self.links(page), ["1 Discount before tax"])
+        self.assertEqual(self.titles(page), ["Money", "1 Discount", "5 Late fees"])
+
+    def test_a_line_with_a_dash_shows_no_number_and_takes_the_owner_nowhere(self):
+        self.draw(FLOW, "--section", "1", "Discount")
+        story = "## Scope\n- Orders only, not quotes\n- 🤖 Called a basket\n1 Discount before tax\n"
+        page = self.open(self.draw(story, "--story").stdout.strip())
+
+        self.assertEqual(self.story(page), ["Scope", "Orders only, not quotes", "🤖 Called a basket", "1 Discount before tax"])
+        self.assertEqual(self.links(page), ["1 Discount before tax"])
+        self.assertEqual(self.titles(page), ["Scope", "1 Discount"])
+
+    def test_a_section_with_no_line_goes_last_when_only_dashed_lines_are_under_no_heading(self):
+        self.draw(FLOW, "--section", "5", "Late fees")
+        self.draw(FLOW, "--section", "1", "Discount")
+        page = self.open(self.draw("- Orders only\n## Money\n1 Discount before tax\n", "--story").stdout.strip())
+
         self.assertEqual(self.titles(page), ["Money", "1 Discount", "5 Late fees"])
 
     def test_a_story_drawn_again_replaces_the_one_shown(self):
@@ -1417,12 +1445,22 @@ class StoryTest(SketchCase):
         self.assertEqual(self.story(page), ["1 Discount after tax"])
 
     def test_a_line_that_is_neither_a_heading_nor_a_decision_is_an_error(self):
-        for line in ["Discount before tax", "#Money", "1.2 Rounded", "0 Nothing"]:
+        for line in ["Discount before tax", "#Money", "1.2 Rounded", "0 Nothing", "-", "-Rounded"]:
             with self.subTest(line):
                 self.refused(f"## Money\n1 Discount\n{line}\n", f'"{line}"', "--story")
 
-    def test_a_number_given_twice_is_an_error(self):
-        self.refused("1 Discount\n## Money\n1 Rounded\n", "1 twice", "--story")
+    def test_two_lines_of_one_number_both_take_the_owner_to_its_section_drawn_once(self):
+        self.draw(TALL, "--section", "1", "Discount")
+        self.draw(TALL, "--section", "5", "Rounding")
+        page = self.open(self.draw("1 Discount before tax\n5 Rounded to the cent\n5 🤖 Rounded down\n", "--story").stdout.strip())
+
+        self.assertEqual(self.story(page), ["1 Discount before tax", "5 Rounded to the cent", "5 🤖 Rounded down"])
+        for line in ["5 Rounded to the cent", "5 🤖 Rounded down"]:
+            with self.subTest(line):
+                page.evaluate("scrollTo(0, 0)")
+                page.evaluate(f"$$('.story a').find(a => a.innerText == {line!r}).click()")
+                self.assertEqual(page.evaluate("$(location.hash + ' h3').innerText"), "5 Rounding")
+        self.assertEqual(page.evaluate("$$('section h3').map(h => h.innerText)"), ["1 Discount", "5 Rounding"])
 
     def test_a_heading_given_twice_is_an_error(self):
         self.refused("## Money\n1 Discount\n## Delivery\n3 Lyon\n## Money\n2 Rounded\n", "Money twice", "--story")
@@ -2038,6 +2076,15 @@ class MarksTest(SketchCase):
         self.sketch("round", str(self.folder))
         self.assertNotIn("Q7", self.labels(self.open(self.page)))
 
+    def test_the_lines_of_one_section_show_its_marks_and_a_line_with_none_shows_none(self):
+        self.draw("- Orders only\n3 Prices in euros\n3 🤖 Rounded to the cent\n", "--story")
+        self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
+
+        self.assertEqual(
+            self.read()[:3],
+            ["Orders only", "3 Prices in euros Q7 changed", "3 🤖 Rounded to the cent Q7 changed"],
+        )
+
     def test_a_section_drawn_again_keeps_the_questions_of_the_round(self):
         self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7")
         self.draw(FLOW, "--section", "3", "Prices")
@@ -2311,6 +2358,11 @@ class HelpTest(SketchCase):
         self.assertEqual(self.run_examples("redrawing"), 1)
         page = self.open(self.folder / "sketch.html")
         self.assertIn("Paid orders ship the same day", self.labels(page))
+        # The story has two lines on one section, and a line on none.
+        self.assertEqual(
+            page.evaluate("$$('.story .line').map(l => $('a', l)?.getAttribute('href') ?? null)"),
+            [None, "#section-3", "#section-3", "#section-4"],
+        )
         self.assertIn("Q7", page.evaluate(f"{SECTION}('Paid orders').innerText"))
         self.assertIn("being redrawn", page.evaluate(f"{SECTION}('Paid orders').innerText"))
         self.assertEqual(self.run_examples("remove"), 2)
