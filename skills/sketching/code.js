@@ -82,15 +82,22 @@ function code(text, before, next) {
   // Where the code starts: the least indented line.
   var left = Math.min(...lines.filter(function (line) { return line.code.trim(); }).map(function (line) { return line.code.search(/\S/); }));
   var part = el('div', 'pseudocode', title && '<h3>' + esc(title) + '</h3>'), box = el('div', 'code');
+  // The 🤖 and sign columns, only in a drawing that has a line using them.
+  var anyRobot = lines.some(function (line) { return line.robot; }), anySign = lines.some(function (line) { return line.sign; });
   lines.forEach(function (line) {
     var row = el('span', ['cl', { '-': 'removed', '+': 'added' }[line.sign]].filter(Boolean).join(' ')), src = el('span', 'src');
     if (line.robot || line.sign || line.code.trim()) {
       row.dataset.line = next();
       src.append(codeOf(line.code.slice(left), row.dataset.line));
     } else src.textContent = ' ';
-    row.append(el('span', 'robot', line.robot ? '🤖' : ''), el('span', 'sign', line.sign), src);
+    // An empty column holds a space, which gives it the line's height: it hides the code scrolled under it.
+    if (anyRobot) row.append(el('span', 'robot', line.robot ? '🤖' : ' '));
+    if (anySign) row.append(el('span', 'sign', line.sign || ' '));
+    row.append(src);
     box.append(row);
   });
+  // The number column is as wide as the drawing's longest number.
+  box.style.setProperty('--digits', Math.max(...[...box.children].map(function (row) { return (row.dataset.line || '').length; })));
   part.append(box);
   return showMark(part, mark);
 }

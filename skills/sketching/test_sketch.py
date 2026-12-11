@@ -67,9 +67,9 @@ class SketchCase(unittest.TestCase):
             env={**os.environ, **(env or {})},
         )
 
-    def drawn(self, text):
-        """The page, opened after the command drew `text` on it."""
-        result = self.draw(text)
+    def drawn(self, text, *place):
+        """The page, opened after the command drew `text` where `place` says, or as its section 1, Orders."""
+        result = self.draw(text, *place)
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.open(result.stdout.strip())
 
@@ -813,6 +813,105 @@ class CodeTest(SketchCase):
         # The box is scrolled by whole pixels.
         self.assertGreaterEqual(added, box["right"] - 1)
         self.assertEqual(removed, added)
+
+    # Each numbered line of code, its box not scrolled: where its number ends, measured on a copy of the line
+    # whose number takes no more room than it needs; where its 🤖 and its sign are, if it has them; where its
+    # code starts; and how wide a character is.
+    GUTTERS = """(() => {
+        var fit = document.createElement('style');
+        fit.textContent = '.fit::before { width: auto !important; min-width: 0 !important }';
+        document.head.append(fit);
+        var lines = $$('.drawings [data-line]').map(line => {
+            var copy = line.cloneNode(true), unit = document.createElement('span'), span = e => e && e.innerText.trim()
+                && [e.getBoundingClientRect().left, e.getBoundingClientRect().right];
+            copy.classList.add('fit');
+            $$('.robot, .sign', copy).forEach(e => e.remove());
+            unit.style.cssText = 'display: inline-block; width: 1ch';
+            copy.append(unit);
+            line.after(copy);
+            var number = $('.src', copy).getBoundingClientRect().left, ch = unit.getBoundingClientRect().width;
+            copy.remove();
+            return {number: number, robot: span($('.robot', line)), sign: span($('.sign', line)),
+                code: $('.src', line).getBoundingClientRect().left, ch: ch};
+        });
+        fit.remove();
+        return lines;
+    })()"""
+
+    def gutters(self, text, section):
+        return self.drawn(text, "--section", section, "Orders").evaluate(self.GUTTERS)
+
+    def test_with_no_mark_and_no_diff_the_code_starts_right_after_the_number(self):
+        first, *_ = self.gutters("code\n  total = price\n  if total > 100:\n    round(total)\n", "3")
+
+        self.assertGreaterEqual(first["code"], first["number"])
+        self.assertLessEqual(first["code"] - first["number"], 2 * first["ch"])
+
+    def test_with_a_mark_or_a_diff_every_line_keeps_its_columns_and_starts_its_code_at_the_same_place(self):
+        for text in [
+            "code\n  if late:\n    - remind(after=3)\n    🤖 + remind(after=7)\n  ship(today)\n",
+            "code\n  🤖 wait()\n  ship(today)\n",
+            "code\n  wait()\n  + ship(today)\n",
+        ]:
+            with self.subTest(text=text):
+                lines = self.gutters(text, "3")
+
+                self.assertEqual(len({line["code"] for line in lines}), 1, lines)
+                for line in lines:
+                    shown = [line["number"]] + (line["robot"] or []) + (line["sign"] or []) + [line["code"]]
+                    # Laid out to a fraction of a pixel.
+                    for left, right in zip(shown, shown[1:]):
+                        self.assertLessEqual(left, right + 0.1, line)
+
+    def test_numbers_as_long_as_12_10_do_not_overlap_the_code(self):
+        lines = self.gutters("code\n" + "".join(f"  step_{i}()\n" for i in range(1, 11)), "12")
+
+        self.assertEqual(len(lines), 10)
+        for line in lines:
+            self.assertGreaterEqual(line["code"], line["number"])
+        self.assertEqual(len({line["code"] for line in lines}), 1, lines)
+
+    def test_scrolled_sideways_to_its_end_each_line_shows_its_number_mark_and_sign_at_the_left_over_its_colour(self):
+        page = self.drawn(
+            "code\n  - " + "remind(after=3) and " * 8 + "wait()\n  🤖 + " + "remind(after=7) and " * 8 + "stop()\n"
+            "  ship(today)\n"
+        )
+        page.send("Emulation.setDeviceMetricsOverride", width=600, height=800, deviceScaleFactor=1, mobile=False)
+        gutters = [[line["number"], line["code"]] for line in page.evaluate(self.GUTTERS)]
+
+        # Each line, scrolled: what is seen along it from the box's left up to where its code started, its number
+        # (the line itself), its 🤖 or sign, or its code; and its colours.
+        scrolled, box, lines = page.evaluate(
+            "(() => { var box = $('.code'), left = box.getBoundingClientRect().left, start = box.scrollLeft;"
+            "  box.scrollLeft = box.scrollWidth;"
+            # A colour, `rgb(...)` or mixed, `color(srgb ...)`, with its channels out of 255.
+            "  var colour = (e, part) => { var c = getComputedStyle(e, part).backgroundColor;"
+            "    return c.match(/[\\d.]+/g).map((n, i) => c.startsWith('color(') && i < 3 ? n * 255 : Number(n)); };"
+            f"  return [box.scrollLeft - start, colour(box), $$('.drawings [data-line]').map((line, i) => {{"
+            f"    var [number, code] = {gutters}[i], r = line.getBoundingClientRect(), y = (r.top + r.bottom) / 2,"
+            "      robot = $('.robot', line), sign = $('.sign', line), hit = x => document.elementFromPoint(x, y),"
+            "      onTop = e => { var b = e.getBoundingClientRect(); return hit((b.left + b.right) / 2) === e; };"
+            "    return {number: number - left, seen: [...Array(Math.floor(code - left)).keys()].map(x => hit(left + x + .5))"
+            "        .map(e => e === line ? 'number' : $('.src', line).contains(e) ? 'code' : 'mark'),"
+            "      line: colour(line), gutter: colour(line, '::before'),"
+            "      robot: robot && robot.innerText ? [onTop(robot), colour(robot)] : null,"
+            "      sign: sign && sign.innerText ? [onTop(sign), colour(sign)] : null}; })]; })()"
+        )
+
+        self.assertGreater(scrolled, 0)
+        for line in lines:
+            self.assertNotIn("code", line["seen"])
+            self.assertEqual(set(line["seen"][: int(line["number"])]), {"number"})
+        removed, added, _ = lines
+        self.assertEqual([removed["sign"][0], added["robot"][0], added["sign"][0]], [True, True, True])
+        for line in lines:
+            # What the owner sees under the line: its colour over the box's.
+            alpha = line["line"][3] if len(line["line"]) > 3 else 1
+            seen = [round(c * alpha + b * (1 - alpha)) for c, b in zip(line["line"][:3], box[:3])]
+            for part in [line["gutter"]] + [line[name][1] for name in ["robot", "sign"] if line[name]]:
+                self.assertEqual(len(part), 3, part)
+                for got, want in zip(part, seen):
+                    self.assertAlmostEqual(got, want, delta=2)
 
 
 class LineNumbersTest(SketchCase):
