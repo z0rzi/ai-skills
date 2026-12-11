@@ -7,8 +7,9 @@
 // it is the one that changed.
 
 // The parts of the page that can be held, and those on screen at the last frame, each with where it was on
-// the page and its height.
-var PARTS = '.story, .heading > h2, section', seen = [];
+// the page and its height. A heading is held by its box, which holds its sections: its title sticks to the top
+// of the window, where it does not move as the owner scrolls.
+var PARTS = '.story, .heading, section', seen = [];
 
 function onScreen() {
   return $$(PARTS).flatMap(function (part) {

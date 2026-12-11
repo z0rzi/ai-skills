@@ -161,6 +161,9 @@ function headingOf(heading) {
   if (!made) {
     made = headingBoxes[key] = el('div', 'heading', titleOf(heading));
     made.appendChild(el('div', 'sections'));
+    // The titles of its sections stick under its own, as tall as it is.
+    var h2 = $('h2', made);
+    if (h2) new ResizeObserver(function () { made.style.setProperty('--heading', h2.getBoundingClientRect().height + 'px'); }).observe(h2);
   }
   return made;
 }
@@ -170,7 +173,7 @@ function headingOf(heading) {
 async function sectionOf(section, colours, wrong, redrawn) {
   var made = sections[section.number], drawnFrom = JSON.stringify([section.title, section.drawings]);
   if (!made) {
-    made = sections[section.number] = el('section', '', '<h3></h3>');
+    made = sections[section.number] = el('section', '', '<div class="title"><h3></h3></div>');
     made.id = 'section-' + section.number;
     made.number = section.number;
     made.drawings = el('div', 'drawings');
@@ -181,7 +184,7 @@ async function sectionOf(section, colours, wrong, redrawn) {
   if (made.drawnFrom !== drawnFrom) redrawn.push(section.number);
   made.drawnFrom = drawnFrom;
   var marks = marksOf(section), title = numbered(section.number, section.title) + marks.questions;
-  if (made.titled !== title) made.firstChild.innerHTML = made.titled = title;
+  if (made.titled !== title) $('h3', made).innerHTML = made.titled = title;
   var from = JSON.stringify([section.drawings, colours]);
   if (made.from !== from) {
     var box = made.drawings;

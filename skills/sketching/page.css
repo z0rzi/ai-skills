@@ -16,9 +16,17 @@ main { max-width: none; padding: 8px 24px; --yellow: #eab308 }
 .heading:not(:has(> h2)):not(.story + *, :first-child) { margin-top: 32px; border-top: 1px solid var(--line) }
 .sections { display: flex; flex-wrap: wrap; gap: 0 32px; align-items: start }
 section { flex: 1 1 34em; min-width: 0; padding: 16px 0 }
-section > h3 { margin: 0 0 12px }
+.title { padding-bottom: 12px }
+.title > h3 { margin: 0 }
+/* As the owner scrolls, the heading stays at the top of the window while any of its sections is on screen, and
+   the title of each section right under it while that section is, over what scrolls under them. A section
+   scrolled to lands under them. The heading's height, --heading, is set by page.js. */
+.heading > h2, .title { position: sticky; background: var(--bg) }
+.heading > h2 { top: 0; z-index: 3 }
+.title { top: var(--heading, 0px); z-index: 2 }
+section { scroll-margin-top: var(--heading, 0px) }
 /* What the last answers changed, as if gone over with a highlighter. */
-.changed > h3, .line.changed { width: fit-content; padding: 0 8px; background: color-mix(in srgb, var(--yellow) 40%, transparent) }
+.changed > .title > h3, .line.changed { width: fit-content; padding: 0 8px; background: color-mix(in srgb, var(--yellow) 40%, transparent) }
 .changed figure.fig { border-color: var(--yellow) }
 /* What the questions asked now are about, with their numbers. */
 section.asking { padding-left: 12px }

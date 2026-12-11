@@ -116,6 +116,11 @@ class SketchCase(unittest.TestCase):
             f"  {SECTION}({name!r}).getBoundingClientRect().top))))"
         )
 
+    def scroll_to(self, page, name, top):
+        """Scrolls until the section `name` is `top` pixels down the window."""
+        page.evaluate(f"scrollBy(0, {SECTION}({name!r}).getBoundingClientRect().top - {top})")
+        self.assertAlmostEqual(self.top(page, name), top, delta=2)
+
     def refused(self, text, why, *place):
         """The command says `why` it does not draw `text` where `place` says, and the page stays as it was."""
         before = self.draw(ORDERS)
@@ -464,7 +469,7 @@ class TableTest(SketchCase):
 
         new, plain, changed = page.evaluate(
             "['Martin', 'Durand', '1 Orders'].map(words => getComputedStyle("
-            "  $$('section > h3, td').find(e => e.innerText == words)).backgroundColor)"
+            "  $$('section .title > h3, td').find(e => e.innerText == words)).backgroundColor)"
         )
         self.assertEqual(len({new, plain, changed}), 3)
         cells = page.evaluate(
@@ -1370,7 +1375,7 @@ class StoryTest(SketchCase):
             page.evaluate("$('section').getBoundingClientRect().top"),
         )
 
-    def test_a_line_takes_the_owner_to_the_section_of_its_number(self):
+    def test_a_line_takes_the_owner_to_the_section_of_its_number_right_under_its_stuck_heading(self):
         for number, title in enumerate(["Discount", "Rounding", "Lyon"], 1):
             self.draw(TALL, "--section", str(number), title)
         page = self.open(self.draw(STORY, "--story").stdout.strip())
@@ -1378,7 +1383,11 @@ class StoryTest(SketchCase):
         page.evaluate("$$('.story a').find(a => a.innerText.startsWith('2 ')).click()")
 
         self.assertGreater(page.evaluate("scrollY"), 0)
-        self.assertAlmostEqual(page.evaluate("$(location.hash).getBoundingClientRect().top"), 0, delta=2)
+        self.assertAlmostEqual(
+            page.evaluate("$(location.hash).getBoundingClientRect().top"),
+            page.evaluate("$('.heading > h2').getBoundingClientRect().bottom"),
+            delta=2,
+        )
         self.assertEqual(page.evaluate("$(location.hash + ' h3').innerText"), "2 Rounding")
 
     def test_sections_follow_in_number_order_under_the_heading_of_their_line(self):
@@ -1494,11 +1503,6 @@ class RetiredTest(SketchCase):
 class OpenPageTest(SketchCase):
     """What happens on a page the owner already has open."""
 
-    def scroll_to(self, page, name, top):
-        """Scrolls until the section `name` is `top` pixels down the window."""
-        page.evaluate(f"scrollBy(0, {SECTION}({name!r}).getBoundingClientRect().top - {top})")
-        self.assertAlmostEqual(self.top(page, name), top, delta=2)
-
     def test_what_is_on_screen_stays_when_a_section_partly_on_screen_above_is_redrawn(self):
         page = self.three_tall_sections()
         # The owner reads the top of Report, with the end of Orders above it.
@@ -1580,6 +1584,128 @@ class OpenPageTest(SketchCase):
         page.evaluate("$('iframe').checked")
 
         self.assertAlmostEqual(page.evaluate("scrollY"), 1000, delta=60)
+
+
+class StickyTest(SketchCase):
+    """The heading and the title of the section the owner reads, stuck at the top of the window as they scroll."""
+
+    STORY = "## Estimation\n1 Server cost\n2 Rounding\n3 History\n## Delivery\n4 Shipped from Lyon\n"
+    # What sticks at the top of the window, from the top down, seen at `x`: the words of each piece, where it is,
+    # and whether the owner sees through it.
+    PILE = """(x => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        var pile = [], y = 0;
+        for (;;) {
+            var e = document.elementFromPoint(x, y + 1);
+            while (e && getComputedStyle(e).position !== 'sticky') e = e.parentElement;
+            var box = e && e.getBoundingClientRect();
+            if (!e || box.bottom <= y) return resolve(pile);
+            var [, , , alpha = 1] = getComputedStyle(e).backgroundColor.match(/[\\d.]+/g).map(Number);
+            pile.push({words: e.innerText.replace(/\\s+/g, ' ').trim(), top: box.top, bottom: box.bottom, opaque: alpha == 1});
+            y = box.bottom;
+        }
+    }))))"""
+
+    def setUp(self):
+        super().setUp()
+        self.draw(self.STORY, "--story")
+        self.draw(TALL, "--section", "1", "Server cost", "--asking", "Q4")
+        for number, title in [(2, "Rounding"), (3, "History"), (4, "Shipped from Lyon")]:
+            result = self.draw(TALL, "--section", str(number), title)
+        self.page = self.open(result.stdout.strip())
+        self.width(1000)
+
+    def width(self, width):
+        """Makes the window `width` pixels wide."""
+        self.page.send(
+            "Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False
+        )
+
+    def pile(self, x=500):
+        """What sticks at the top of the window at `x`, from the top down."""
+        return self.page.evaluate(f"{self.PILE}({x})")
+
+    def words(self, x=500):
+        """The words of each piece of what sticks at the top of the window at `x`, from the top down."""
+        return [piece["words"] for piece in self.pile(x)]
+
+    def test_scrolled_into_a_section_its_heading_and_its_title_are_piled_at_the_top(self):
+        self.scroll_to(self.page, "Server cost", -100)
+
+        heading, title = self.pile()
+        self.assertEqual([heading["words"], title["words"]], ["Estimation", "1 Server cost Q4"])
+        self.assertEqual(heading["top"], 0)
+        self.assertAlmostEqual(title["top"], heading["bottom"], delta=1)
+
+    def test_the_title_of_the_next_section_under_the_same_heading_takes_the_place_of_the_last(self):
+        self.scroll_to(self.page, "History", -100)
+
+        self.assertEqual(self.words(), ["Estimation", "3 History"])
+
+    def test_the_next_heading_takes_the_place_of_the_last(self):
+        self.scroll_to(self.page, "Shipped from Lyon", -100)
+
+        self.assertEqual(self.words(), ["Delivery", "4 Shipped from Lyon"])
+
+    def test_the_title_of_a_section_under_no_heading_sticks_at_the_very_top(self):
+        self.draw(TALL, "--section", "5", "Returns")
+        self.shows(self.page, "5 Returns")
+
+        self.scroll_to(self.page, "Returns", -100)
+
+        (title,) = self.pile()
+        self.assertEqual(title["words"], "5 Returns")
+        self.assertEqual(title["top"], 0)
+
+    def test_sections_side_by_side_each_keep_their_own_title_under_the_heading(self):
+        self.width(1600)
+        self.scroll_to(self.page, "Server cost", -100)
+
+        left, right = self.page.evaluate(
+            "['Server cost', 'Rounding'].map(name => (box => box.x + box.width / 2)"
+            f"  ({SECTION}(name).getBoundingClientRect()))"
+        )
+        self.assertEqual(self.words(left), ["Estimation", "1 Server cost Q4"])
+        self.assertEqual(self.words(right), ["Estimation", "2 Rounding"])
+
+    def test_what_sticks_hides_what_scrolls_under_it(self):
+        self.scroll_to(self.page, "Server cost", -100)
+
+        pile = self.pile()
+
+        self.assertEqual(len(pile), 2)
+        self.assertTrue(all(piece["opaque"] for piece in pile), pile)
+
+    def test_the_update_pill_and_an_enlarged_diagram_are_drawn_above_what_sticks(self):
+        self.scroll_to(self.page, "Server cost", -100)
+        pile = self.pile()
+
+        self.draw(f"{TALL}  J --> Taller\n", "--section", "4", "Shipped from Lyon")
+        self.shows(self.page, "Taller")
+        self.assertTrue(self.page.evaluate(
+            f"(pill => {{ var box = pill.getBoundingClientRect();"
+            f"  return box.top < {pile[0]['bottom']} && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === pill;"
+            f" }})({UpdatePillTest.PILL})"
+        ))
+
+        for kind in ["mousePressed", "mouseReleased"]:
+            self.page.send("Input.dispatchMouseEvent", type=kind, x=500, y=500, button="left", clickCount=1)
+        self.assertTrue(self.page.evaluate("!!document.elementFromPoint(500, 5).closest('.enlarged')"))
+
+    def test_the_owner_scrolls_on_under_the_stuck_heading_as_far_as_they_scroll(self):
+        self.scroll_to(self.page, "Server cost", -100)
+
+        self.page.evaluate("scrollBy(0, 200)")
+
+        self.assertAlmostEqual(self.top(self.page, "Server cost"), -300, delta=2)
+
+    def test_a_section_redrawn_above_does_not_move_the_one_read_under_the_stuck_heading(self):
+        self.scroll_to(self.page, "History", -100)
+
+        self.draw(f"{TALL}  J --> Taller\n", "--section", "1", "Server cost")
+        self.shows(self.page, "Taller")
+
+        self.assertAlmostEqual(self.top(self.page, "History"), -100, delta=2)
+        self.assertEqual(self.words(), ["Estimation", "3 History"])
 
 
 class UpdatePillTest(SketchCase):
@@ -1841,6 +1967,14 @@ class MarksTest(SketchCase):
 
         self.sketch("round", str(self.folder))
         self.assertEqual(self.marked("yellow"), [])
+
+    def test_a_title_inside_a_drawing_of_a_changed_section_is_not_marked(self):
+        self.draw("code Discount rule\n  total = price\n", "--section", "2", "Report")
+
+        colour = self.open(self.page).evaluate(
+            "getComputedStyle($$('.drawings *').find(e => e.innerText == 'Discount rule')).backgroundColor"
+        )
+        self.assertEqual(colour, "rgba(0, 0, 0, 0)")
 
     def test_a_section_asked_about_and_its_line_are_blue_with_the_questions_until_the_next_round(self):
         result = self.draw(FLOW, "--section", "3", "Prices", "--asking", "Q7", "Q8")
