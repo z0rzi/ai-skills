@@ -1,6 +1,6 @@
 ---
 name: implement-spec
-description: "Build every Task of a Work folder with one command: one fresh subagent per Task in blocking order, each tested and reviewed, deciding on its own and stopping only for what only the user has, then one review of the whole and the End gates, the user checks shown last. Leaves the work open for the user's approval."
+description: "Build every Task of a Work folder with one command: one fresh subagent per Task in blocking order, each tested, deciding on its own and stopping only for what only the user has, then one review of the whole and the End gates, the user checks shown last. Leaves the work open for the user's approval."
 argument-hint: "[Work folder slug]"
 disable-model-invocation: true
 ---
@@ -98,7 +98,7 @@ Take the lowest-numbered frontier Task that is not held or failed.
 4. **Question.** If it hands back a question that is a decision, take it yourself ([Decisions](#decisions)). If it needs something only the user has, or an action that is theirs, put it to the user as the implementer worded it and mark the Task held: the run carries on with the others. If the Task cannot be built as the spec says, it is failed ([Standing rules](#standing-rules)). Otherwise, write the answer into the Task file, so it outlives this session, then resume the same implementer with it; if it can no longer be reached, dispatch a fresh one pointed at the Task and the work already in the tree.
 5. **Verify**, yourself, without taking the implementer's report on trust:
    - the work is committed and the tree is clean;
-   - the full test suite and the repo's checks pass, or fail only as the baseline did;
+   - the full test suite and the repo's checks pass, or fail only as the baseline did. This is the Task's one full run: the implementer ran only the tests it touched;
    - every acceptance criterion is met by something you can point to: a test, a command's output, a file.
 
    On a miss, send the same implementer back with the specific gap. After two such rounds the Task is failed: record why in its run notes, leave it `claimed`, tell the user, and move on to Tasks that do not depend on it.
@@ -111,9 +111,11 @@ When the loop ends with Tasks held or failed, go to step 6: the review and the E
 
 ### 4. Review the whole
 
-Once every Task is `done`, call the Skill tool with `code-review` over everything from the base to the branch tip, against the spec. Per-Task reviews cannot see what only shows across Tasks: duplication, two Tasks solving one thing two ways, a spec requirement no Task owned. Send the findings worth fixing to one implementer, then run the suite and checks again.
+Once every Task is `done`, call the Skill tool with `code-review` over everything from the base to the branch tip, against the spec. It is the work's only review: no Task is reviewed on its own.
 
-Done when the review's findings are fixed or each is listed for the report with the reason it stands.
+Fix only the **blocking** findings: a bug, a spec requirement not met, a breach of a rule the repo documents. Send them to one implementer, in one round, then run the suite and checks once. Every other finding (a smell, a judgement call, a hardening the spec does not ask for) is left as it is and listed in the report: the user decides. When nothing is blocking, dispatch no one.
+
+Done when the blocking findings are fixed and every other one is listed for the report.
 
 ### 5. End gates
 

@@ -5,9 +5,10 @@ You are an **implementer**: you build one Task, end to end, in this repository, 
 ## Build
 
 1. Call the Skill tool with `tdd` and build the Task test-first, at the seams the spec names. Where the Task has nothing a test can hold (a build setup, a configuration change), meet each acceptance criterion with a command whose output shows it.
-2. Run the full test suite and the repo's checks. They pass, or fail only where they already failed before you started.
-3. Call the Skill tool with `code-review`, from the commit the Task started from, against the Task and the spec. Fix what it finds, then run the suite and checks again.
-4. Commit to the current branch, in the repository's own commit style. Leave the tree clean.
+2. Run the tests your change touches (the ones you wrote, and those of the files you edited) and the repo's quick checks (formatter, typecheck, lint). They pass, or fail only where they already failed before you started. Leave the full test suite alone: the orchestrator runs it once, after you.
+3. Commit to the current branch, in the repository's own commit style. Leave the tree clean.
+
+Run no code review: the whole work is reviewed once, when every Task is built.
 
 Stay inside the Task. Something worth doing that the Task does not ask for goes in your report, as a suggestion. A bug you find outside the Task goes in your report too, with how to reproduce it: the orchestrator files it.
 
@@ -36,7 +37,7 @@ You will be resumed with the answer, so keep what you have learned.
 - **Commits:** the ones you made.
 - **Criteria:** each acceptance criterion, with what shows it is met: the test's name, the command and its result, the file.
 - **Decisions:** each choice the docs did not settle, the option you took, and how to undo it.
-- **Checks:** the suite and check commands you ran and their results.
+- **Checks:** the test and check commands you ran and their results.
 - **Unverified:** anything you could not check, and why.
 - **Bugs found:** each bug outside the Task, with how to reproduce it.
 - **Suggestions:** anything else outside the Task that you noticed.
