@@ -1,7 +1,7 @@
 ---
 name: grill
 description: A relentless interview on one Ticket, filed first when there is none, which also creates docs (ADR's and glossary) as we go, and rewrites the Ticket once grilled.
-argument-hint: "[T-<n>]"
+argument-hint: "[T-<id>]"
 disable-model-invocation: true
 ---
 
@@ -14,7 +14,7 @@ starts and what follows once the user confirms the shared understanding.
 In a repo with a Tracker, a grilling is on one Ticket, which keeps what it settles and
 what the user approved on the page.
 
-- **A Ticket ID** (`$ARGUMENTS`, as in `/grill T-14`): follow
+- **A Ticket ID** (`$ARGUMENTS`, as in `/grill T-14` or `/grill ivi8`): follow
   [With a Ticket](#with-a-ticket).
 - **No Ticket ID, in a repo with a Tracker** (`docs/agents/ticket-tracker.md`): file the
   Ticket first. Call the Skill tool for `to-ticket`, on the brainstorm wrap-up in the
@@ -22,7 +22,7 @@ what the user approved on the page.
   discussion, filed `needs-grilling` with its undecided points as `## Open decisions`.
   Then follow [With a Ticket](#with-a-ticket) on the `needs-grilling` Ticket it filed, or
   on the one its scan ruled the same; with several, on the one the user picks, the others
-  waiting for their own `/grill T-<n>`. When none is `needs-grilling`, give the user the
+  waiting for their own `/grill T-<id>`. When none is `needs-grilling`, give the user the
   rows of `tickets table <the IDs>`, and stop.
 - **No Ticket ID, in a repo with no Tracker**: the plan, design or brainstorm wrap-up under
   discussion, its Landed decided and its Still open opening the frontier. The end is
@@ -44,7 +44,7 @@ gave it, the settled part of its `## Open decisions`) is decided, and its lines 
 `(agent's call)` start the log. The frontier opens on the decisions its
 `## Open decisions` lists as open, whatever their mark, and on whatever those answers
 unblock. A Ticket with no `## Open decisions` opens it on what its body leaves undecided.
-When the conversation holds a wrap-up of `/brainstorm T-<n>` on this Ticket, that wrap-up
+When the conversation holds a wrap-up of `/brainstorm T-<id>` on this Ticket, that wrap-up
 stands in for the Ticket's Landed, Dropped and open decisions.
 
 The grilling ends in one of two ways, and each rewrites the Ticket by
@@ -72,10 +72,10 @@ The frontier is empty and the user has confirmed the shared understanding.
      frontier.
    - **Not to be done**, or **waiting on something only the user has**: the label
      `triage`'s [Which label](../triage/SKILL.md#which-label) gives it, with its section.
-3. **End on the next command**, alone on the last line: `/implement T-<n>` for S,
-   `/to-spec T-<n>` for M, after a split the `Next:` line of
+3. **End on the next command**, alone on the last line: `/implement T-<id>` for S,
+   `/to-spec T-<id>` for M, after a split the `Next:` line of
    `tickets table <the pieces' IDs>`, and for any other label the `Next:` line of
-   `tickets table T-<n>`.
+   `tickets table T-<id>`.
 
 ### Paused
 
@@ -88,7 +88,7 @@ The user stops between two sittings, with decisions still on the frontier.
    already seen behind it, each ending on its mark (`STANDARD.md`, "Label"). A point this
    sitting did not reach keeps the mark it had. Done when no line of `tickets check` names
    the Ticket and it is committed.
-2. **End on the next command**: the `Next:` line of `tickets table T-<n>`.
+2. **End on the next command**: the `Next:` line of `tickets table T-<id>`.
 
 ## With no Tracker
 
@@ -103,4 +103,4 @@ what was agreed, so that agreed work does not stay in the conversation only:
 
 A grilling the user stops before the frontier is empty ends on the recap, with the
 frontier left, and on `/setup-ticket-tracker`: once the repo has a Tracker, `/to-ticket`
-files the grilling as a Ticket that `/grill T-<n>` resumes.
+files the grilling as a Ticket that `/grill T-<id>` resumes.

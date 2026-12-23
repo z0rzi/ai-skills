@@ -1,7 +1,7 @@
 ---
 name: implement
 description: "Build one small piece of work on the current branch: a size S Ticket that is ready, or work just agreed in the conversation. Tested, reviewed, committed, then left open for the user's approval."
-argument-hint: "[T-<n>]"
+argument-hint: "[T-<id>]"
 disable-model-invocation: true
 ---
 
@@ -22,7 +22,7 @@ committed by `STANDARD.md`, "The commit rule", in a commit of its own.
 
 ## What was asked
 
-- **A Ticket ID** (`/implement T-14`): follow [The guard](#the-guard), then
+- **A Ticket ID** (`/implement T-14`, `/implement ivi8`): follow [The guard](#the-guard), then
   [Build](#build).
 - **No Ticket**: the work is what the conversation agreed, for example at the end of a
   grilling. State it back in a line or two, with the acceptance criteria that will show it
@@ -36,23 +36,24 @@ committed by `STANDARD.md`, "The commit rule", in a commit of its own.
 
 ## The guard
 
-Run `tickets guard T-<n>`. `tickets guard --help` gives what it checks and its exit codes.
+Run `tickets guard T-<id>`. `tickets guard --help` gives what it checks and its exit codes.
 
 - **Exit 0**: it printed the Ticket's ID and title. Show that line to the user and build.
-  A second line, `built, awaits your approval: <first>..<last> on <branch>`, means it is a
-  built Ticket: show both lines and follow [Back to a built Ticket](#back-to-a-built-ticket)
-  instead.
+  The line `built, awaits your approval: <first>..<last> on <branch>` means it is a built
+  Ticket: show that line too and follow [Back to a built Ticket](#back-to-a-built-ticket)
+  instead. A line `warning: T-<id> names two Tickets: ...` about other Tickets stops
+  nothing: show it as well.
 - **Exit 1**: it printed one line per reason the Ticket is not for this skill. **Refuse**:
   change no file, give the user every line it printed with what each reason calls for, and
   stop.
   - Blocked by an open Ticket: the first blocker it names is dealt with first.
   - In progress in a Work folder: it is that folder's work, `/implement-spec <slug>`.
-  - Any other reason: the Next column of the row `tickets table T-<n>` prints.
+  - Any other reason: the Next column of the row `tickets table T-<id>` prints.
 - **Exit 2**: pass its message on, and stop. When it says there is no project part, the
   repo has no Tracker yet: point the user to `/setup-ticket-tracker`.
 
 The guard's answer stands whatever the conversation says about the Ticket. A user who
-wants it built anyway changes the Ticket first (`/triage T-<n>`), and the guard then passes.
+wants it built anyway changes the Ticket first (`/triage T-<id>`), and the guard then passes.
 
 ## Build
 
@@ -101,7 +102,7 @@ wants it built anyway changes the Ticket first (`/triage T-<n>`), and the guard 
      (`tickets audit --help`: what it lists);
    - what they should look at or try themselves;
    - what remains theirs: the approval, which is what closes the Ticket still open, and
-     merging the branch. With a Ticket: it now reads `needs-human`, and `/implement T-<n>`
+     merging the branch. With a Ticket: it now reads `needs-human`, and `/implement T-<id>`
      in any later session brings them back to this report.
 
    The turn ends here. The Close-out waits for the user's next message.
@@ -128,9 +129,9 @@ The threshold is the project's to change, in `diff_threshold` of its project par
 A bug outside the work in hand is **filed as a Ticket**, and the build carries on without
 it: `tickets new --area <area> --category bug --origin agent "<title>"`, the Area being
 where the fix lands. In the file it printed, write what was seen and how to reproduce it,
-with `from: T-<n>` in the frontmatter when a Ticket is being built. Commit the Ticket with
-the counter by the commit rule, and name it in the report. In a repo
-with no Tracker, the bug goes in the report alone.
+with `from: T-<id>` in the frontmatter when a Ticket is being built. Commit the
+Ticket's file alone, by the commit rule, and name it in the report. In a repo with no
+Tracker, the bug goes in the report alone.
 
 Build the fix now only when the user says so: its files then count toward the diff
 threshold.
@@ -146,7 +147,7 @@ that one. Anything short of it leaves the Ticket open.
 On approval:
 
 1. With a Ticket, note its approval line first: `tickets close` deletes it with the
-   Ticket. Run `tickets close T-<n>`. When it refuses, pass its message on and stop.
+   Ticket. Run `tickets close T-<id>`. When it refuses, pass its message on and stop.
 2. Run `tickets check`. It prints nothing after a Close-out; whatever it prints goes to
    the user as it is.
 3. Commit what `tickets close` changed, and only that, by the commit rule: the Close-out
@@ -164,9 +165,9 @@ follows it.
 A built Ticket's report is out of view in a new session, and nothing on disk says its
 review and End gates ran on the code as it stands. Report on it again before any approval.
 
-1. **The range.** From the guard's second line, `<first>..<last> on <branch>`: the build
-   is the range `<first>^..<last>` (`STANDARD.md`, "The work's base"), and everything
-   below runs on it.
+1. **The range.** From the guard's `built, awaits your approval` line,
+   `<first>..<last> on <branch>`: the build is the range `<first>^..<last>`
+   (`STANDARD.md`, "The work's base"), and everything below runs on it.
 2. **Where it stands.** `git branch --show-current` prints `<branch>`,
    `git merge-base --is-ancestor <last> HEAD` exits 0, and `git status` shows a clean
    tree. Otherwise tell the user what differs (another branch checked out, `<last>` no

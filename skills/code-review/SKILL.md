@@ -31,9 +31,9 @@ Before going further, confirm the fixed point resolves (`git rev-parse <fixed-po
 
 Take the first of these that exists:
 
-1. **What the caller named**: a path, a Task address (`<slug>/03`) or a Ticket ID (`T-14`), passed as an argument, or the Ticket or Task the skill that called this one is building.
+1. **What the caller named**: a path, a Task address (`<slug>/03`) or a Ticket ID (`T-14`, `T-ivi8`), passed as an argument, or the Ticket or Task the skill that called this one is building.
 2. **The Work folder of the current branch.** A Work folder's slug is the name of its work's branch, so the spec is `docs/work/<branch>/spec.md`, with `<branch>` from `git branch --show-current`. A review of one Task's commits reads that Task's file beside the spec.
-3. **A Ticket built with no Work folder**: a Ticket ID in the commit messages (`git log <fixed-point>..HEAD`) names `docs/tickets/<area>/T-<n>-<slug>.md`, and its `## Brief` is the spec.
+3. **A Ticket built with no Work folder**: a Ticket ID in the commit messages (`git log <fixed-point>..HEAD`) names `docs/tickets/<area>/T-<id>-<slug>.md`, and its `## Brief` is the spec.
 4. **Nothing found**: ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent is skipped and the report says "no spec available".
 
 ### 3. Identify the standards sources

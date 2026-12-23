@@ -30,16 +30,9 @@ not sample.
 - **Around it**: the document that describes the tracker; every mention of its paths and
   words in `CLAUDE.md`, `AGENTS.md`, the README and `docs/`; the tests, hooks, scripts and
   saved views that enforce or read its format.
-- **Numbers ever given**: every ticket number in the files, in the file names history lists
-  and in the commit subjects, in the project's repo and in the Worklist repo:
-
-  ```sh
-  git log --all --name-only --format=%s            # the project's repo
-  git -C docs log --all --name-only --format=%s    # the Worklist repo, when it is separate
-  ```
 
 The step is done when every ticket is counted, every key has its full list of values, and
-each of the nine lines above has an answer, "none" included.
+each of the eight lines above has an answer, "none" included.
 
 ## 2. Map it to the standard
 
@@ -47,9 +40,10 @@ Read "Ticket", "Work folder" and "Task" in [STANDARD.md](STANDARD.md), then writ
 per kind of thing the inventory holds. A rule covers every file of its kind: the proposal
 states rules, and lists single files only where a rule does not decide.
 
-- **Each ticket** becomes `docs/tickets/<area>/T-<n>-<slug>.md`. It keeps its number when it
-  has one that no other ticket has; otherwise the tickets are numbered in an order the rule
-  states, oldest first when a date is known.
+- **Each ticket** becomes `docs/tickets/<area>/T-<id>-<slug>.md`. It keeps its number, or the ID
+  it already has in the standard's form, when no other ticket has it; otherwise it takes a
+  number above every one in the inventory, in an order the rule states, oldest first when a
+  date is known.
 - **Areas**: propose them from the grouping found, or from the product's parts when the old
   tracker has none, and say which Area each group goes to.
 - **Each key and each value** goes to a field of the standard with one of its allowed values,
@@ -69,8 +63,8 @@ states rules, and lists single files only where a rule does not decide.
 - **Work under way** becomes a Work folder, `docs/work/<slug>/`, with its spec, its plan and
   its Tasks, and `closes` naming the Tickets it belongs to. A spec whose work is finished
   goes to `docs/specs-archives/YYYY-MM-DD-<slug>.md`.
-- **The counter**, `docs/tickets/.next-id`: one more than the highest number among the
-  migrated Tickets and the numbers ever given.
+- **What an earlier standard left** ([the last section](#what-an-earlier-standard-left)) is
+  deleted.
 - **The project part** is the one in step 4 of SKILL.md, with the Areas. Questions 2 to 5 of
   step 3 of SKILL.md (End gates, the pre-commit check, squash on close, the shape) wait for
   the grilling below, each with the answer you recommend from what the old tracker enforced,
@@ -87,7 +81,7 @@ states rules, and lists single files only where a rule does not decide.
 Then foresee what `tickets check` will say: run the rules dry on the inventory, against
 everything STANDARD.md requires of what they write (each file's path and name, its fields and
 their allowed values, the label's required last section, the IDs in `blocked_by` and `closes`
-that must be open Tickets, each Task's acceptance criterion, the counter, the project part). A
+that must be open Tickets, each Task's acceptance criterion, the project part). A
 transfer script runs dry by writing to a scratch folder outside the repos, which you then read
 and delete; a ticket written freely is judged as you read it. Each file a rule would leave out
 of conformance is a question, with the fix you recommend.
@@ -163,7 +157,7 @@ what it met, and skips the report of step 6.
    - both, when the tracker is a mix: the script first, sub-agents for what it could not
      place.
 3. Make the other changes of the proposal: the project part, the Area folders with a
-   `.gitkeep` in each one left empty, the counter, the pre-commit check when accepted (step
+   `.gitkeep` in each one left empty, the pre-commit check when accepted (step
    4 of SKILL.md), the mentions, the deletions.
 4. Count: every ticket of the inventory is at its new path, or is one the proposal left out.
 5. Run `tickets check`. A line that a rule the user saw settles is fixed by that rule. Any
@@ -192,3 +186,12 @@ Tell the user:
 - that End gates, `squash_on_close` and the numbers are edited by hand in the project
   part's frontmatter;
 - that new Tickets are filed with `tickets new`, giving the script's full path.
+
+## What an earlier standard left
+
+`docs/tickets/.next-id`, the counter Ticket IDs came from before `tickets new` drew them:
+delete it, nothing reads it.
+
+A migration deletes it with the rest of its proposal. In a project already set up, offer to
+delete it, and on a yes commit that deletion alone, by the standard's
+["The commit rule"](STANDARD.md#the-commit-rule). With no such file there is nothing to do.

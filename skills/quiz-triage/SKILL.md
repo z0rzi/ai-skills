@@ -1,7 +1,7 @@
 ---
 name: quiz-triage
 description: "Triage the whole Tracker as a quiz: verify every Ticket, batch the obvious moves, then one Ticket or cluster per round, each decision written back right away."
-argument-hint: "[Area or T-<n>]"
+argument-hint: "[Area or T-<id>]"
 disable-model-invocation: true
 ---
 

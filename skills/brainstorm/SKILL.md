@@ -1,14 +1,14 @@
 ---
 name: brainstorm
 description: Bounce ideas with Claude on any topic or parked Ticket, with no plan and no action until you end it.
-argument-hint: "[topic or T-<n>]"
+argument-hint: "[topic or T-<id>]"
 disable-model-invocation: true
 ---
 
 Call the Skill tool for "brainstorming". This skill sets what the brainstorm starts from
 and, for a Ticket, where its wrap-up leads.
 
-- **A Ticket ID** (`$ARGUMENTS`, as in `/brainstorm T-14`): follow
+- **A Ticket ID** (`$ARGUMENTS`, as in `/brainstorm T-14` or `/brainstorm ivi8`): follow
   [With a Ticket](#with-a-ticket).
 - **Anything else**: the topic is `$ARGUMENTS`.
 
@@ -31,14 +31,14 @@ on that starting point in a few lines.
 **At the wrap-up**, Landed and Dropped also keep what still holds of the Ticket's, a
 paused grilling's settled part included, and Still open also lists each open decision of
 the Ticket that the conversation did not reach, with the mark it had. The way out is
-`/to-ticket`, which here rewrites T-<n> as in
+`/to-ticket`, which here rewrites T-<id> as in
 [Parking into the Ticket](#parking-into-the-ticket).
 
 ### Parking into the Ticket
 
 On the user's word to park (`/to-ticket`, "park it"), follow
 [`to-ticket`'s A brainstorm's wrap-up](../to-ticket/SKILL.md#a-brainstorms-wrap-up): its
-cut gives T-<n> its subject, and T-<n> is rewritten in place, in the shape of its step 3.
+cut gives T-<id> its subject, and T-<id> is rewritten in place, in the shape of its step 3.
 Where it differs from a new Ticket of that shape:
 
 - the subject's Landed, Dropped and Reservation replace the body's, and the rest of the
@@ -49,6 +49,6 @@ Where it differs from a new Ticket of that shape:
 
 Then commit it by `STANDARD.md`, "The commit rule". Done when the Ticket holds its
 subject's Landed, Dropped and every Still open point with its mark, no line of
-`tickets check` names it, and it is committed. When the cut found T-<n>'s subject alone,
-end on the `Next:` line of `tickets table T-<n>`; otherwise `to-ticket` files the other
+`tickets check` names it, and it is committed. When the cut found T-<id>'s subject alone,
+end on the `Next:` line of `tickets table T-<id>`; otherwise `to-ticket` files the other
 subjects and ends on its Report.

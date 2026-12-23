@@ -62,10 +62,13 @@ past one.
    the user's approval and runs the Close-out, or `/cleanup <b> abandon "<reason>"` to drop
    the work.
 3. **A build awaiting approval**, with a Tracker: a built Ticket (`STANDARD.md`, "Label")
-   whose build is on `<b>`. For each row of `tickets table` whose Next is
-   `/implement T-<n>`, `tickets guard T-<n>` prints a second line ending `on <b>`. Deleting
-   `<b>` would leave its build nowhere to report on. Name `/implement T-<n>`, which takes
-   the user's approval or rejection of the build.
+   whose build is on `<b>`. Run `tickets guard T-<id>` for each row of `tickets table` whose
+   Next is `/implement T-<id>`. Two answers block:
+   - a line `built, awaits your approval: ...` ending `on <b>`: deleting `<b>` would leave
+     its build nowhere to report on. Name `/implement T-<id>`, which takes the user's
+     approval or rejection of the build.
+   - exit 2, as for an ID two Tickets share: the guard cannot say whether a build is on `<b>`.
+     Pass its message on: the cleanup can run again once what it asks for is done.
 4. **Uncommitted work in the worktree** (the main repo's, when it has `<b>` checked out):
    `git -C <wt> status --porcelain` non-empty, ignoring the symlinks listed in `LINK_NAMES` at
    the top of `~/.claude/skills/worktree/worktree.sh` and the AFK report. Untracked files count.

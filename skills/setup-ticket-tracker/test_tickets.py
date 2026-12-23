@@ -5,13 +5,19 @@ Run from this folder: python3 -m unittest
 
 import datetime
 import os
+import random
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "tickets"
+
+# The variable that seeds the draw of `tickets new`.
+SEED = "TICKETS_SEED"
 
 PROJECT_PART_PATH = "docs/agents/ticket-tracker.md"
 PROJECT_PART = """\
@@ -22,8 +28,11 @@ areas: [map, recording]
 """
 
 
-def ticket(number=1, fields=None, body="", title=None):
-    """The text of a Ticket: conforming by default, each argument changes one thing."""
+def ticket(key=1, fields=None, body="", title=None):
+    """The text of a Ticket: conforming by default, each argument changes one thing.
+
+    `key` is what follows `T-` in its ID, a number or a word: 38, "ivi8".
+    """
     values = {
         "category": "bug",
         "size": "S",
@@ -35,7 +44,7 @@ def ticket(number=1, fields=None, body="", title=None):
     }
     values.update(fields or {})
     lines = [f"{key}: {value}".rstrip() for key, value in values.items() if value is not None]
-    heading = title if title is not None else f"# T-{number}: the map loses its position"
+    heading = title if title is not None else f"# T-{key}: the map loses its position"
     return "---\n" + "\n".join(lines) + f"\n---\n{heading}\n\nWhat happens.\n{body}"
 
 
@@ -82,10 +91,10 @@ class TrackerCase(unittest.TestCase):
         # Neither the machine's git config nor a git hook running the suite reaches the repos.
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        self.env.pop(SEED, None)
         self.init(self.repo)
         self.worklist = self.lay_out()
         self.write(PROJECT_PART_PATH, PROJECT_PART)
-        self.write("docs/tickets/.next-id", "1\n")
 
     def init(self, path):
         path.mkdir(parents=True, exist_ok=True)
@@ -125,13 +134,28 @@ class TrackerCase(unittest.TestCase):
             env={**self.env, **(env or {})},
         )
 
-    def new(self, title="The map loses its position", area="map", category="bug", origin="agent"):
+    def new(
+        self,
+        title="The map loses its position",
+        area="map",
+        category="bug",
+        origin="agent",
+        seed=None,
+        cwd=None,
+    ):
         return self.tickets(
-            "new", "--area", area, "--category", category, "--origin", origin, title
+            *("new", "--area", area, "--category", category, "--origin", origin, title),
+            cwd=cwd,
+            env={SEED: seed} if seed else None,
         )
 
-    def counter(self):
-        return (self.repo / "docs/tickets/.next-id").read_text()
+    def assertFiled(self, result, area, slug):
+        """`new` filed one Ticket there, under a drawn ID. Returns its key."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = rf"docs/tickets/{area}/T-([a-z]{{3,4}}[1-9][0-9]?)-{slug}\.md\n"
+        self.assertRegex(result.stdout, rf"\A{path}\Z")
+        self.assertTrue(self.exists(result.stdout.strip()))
+        return re.fullmatch(path, result.stdout).group(1)
 
     def git(self, *args, date=None, repo=None, check=True):
         """Runs git in the project's repo, or in `repo`."""
@@ -168,10 +192,15 @@ class NewTest(TrackerCase):
     def test_writes_the_ticket_under_its_area_and_prints_its_path(self):
         result = self.new("The map loses its position", area="map")
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "docs/tickets/map/T-1-the-map-loses-its-position.md\n")
+        key = self.assertFiled(result, "map", "the-map-loses-its-position")
         text = (self.repo / result.stdout.strip()).read_text()
-        self.assertIn("\n# T-1: The map loses its position\n", text)
+        self.assertIn(f"\n# T-{key}: The map loses its position\n", text)
+
+    def test_leaves_nothing_but_the_ticket(self):
+        result = self.new()
+
+        files = [path for path in (self.repo / "docs/tickets").rglob("*") if path.is_file()]
+        self.assertEqual(files, [self.repo / result.stdout.strip()])
 
     def test_the_new_ticket_has_the_needs_triage_label_and_what_was_given(self):
         result = self.new(category="enhancement", origin="owner")
@@ -192,55 +221,88 @@ class NewTest(TrackerCase):
         text = (self.repo / result.stdout.strip()).read_text()
         self.assertIn("\npriority: later\n", text)
 
-    def test_bumps_the_counter(self):
+    def test_the_same_seed_files_the_same_id_in_two_identical_trackers(self):
+        first = self.new(seed="7").stdout
+        (self.repo / first.strip()).unlink()
+
+        self.assertEqual(self.new(seed="7").stdout, first)
+
+    def test_with_no_seed_two_runs_file_two_ids(self):
+        # An ID given back by chance here is as rare as once in 1,600,000 runs of the suite.
+        first = self.new().stdout
+        (self.repo / first.strip()).unlink()
+
+        self.assertNotEqual(self.new().stdout, first)
+
+    def test_the_same_seed_twice_in_one_tracker_files_two_ids(self):
+        first = self.assertFiled(self.new("First", seed="7"), "map", "first")
+        second = self.assertFiled(self.new("Second", seed="7"), "map", "second")
+
+        self.assertNotEqual(first, second)
+
+    def test_an_id_is_drawn_again_wherever_its_ticket_is(self):
+        drawn = self.new(seed="7")
+        key = self.assertFiled(drawn, "map", "the-map-loses-its-position")
+        (self.repo / drawn.stdout.strip()).unlink()
+
+        for case, area, fields in [
+            ("rejected", "map", {"triage": "rejected"}),
+            ("in another Area", "recording", {}),
+        ]:
+            with self.subTest(case):
+                holder = self.write(f"docs/tickets/{area}/T-{key}-other.md", ticket(key, fields))
+                result = self.new(seed="7")
+
+                other = self.assertFiled(result, "map", "the-map-loses-its-position")
+                self.assertNotEqual(other, key)
+                holder.unlink()
+                (self.repo / result.stdout.strip()).unlink()
+
+    def test_never_writes_over_what_has_the_ticket_s_path(self):
+        first = self.new(seed="7").stdout.strip()
+        # A link to nothing is no Ticket file, and writing to it would create its target.
+        target = self.tmp / "elsewhere.md"
+        (self.repo / first).unlink()
+        (self.repo / first).symlink_to(target)
+
+        second = self.new(seed="7")
+
+        self.assertFiled(second, "map", "the-map-loses-its-position")
+        self.assertNotEqual(second.stdout.strip(), first)
+        self.assertFalse(target.exists())
+
+    def test_a_counter_file_left_over_is_neither_read_nor_moved_by_new(self):
         self.write("docs/tickets/.next-id", "49\n")
 
-        result = self.new()
+        self.assertFiled(self.new(), "map", "the-map-loses-its-position")
 
-        self.assertIn("/T-49-", result.stdout)
-        self.assertEqual(self.counter(), "50\n")
-
-    def test_an_id_is_not_reused_after_its_ticket_is_deleted(self):
-        first = self.new("First")
-        (self.repo / first.stdout.strip()).unlink()
-
-        second = self.new("Second")
-
-        self.assertEqual(second.stdout, "docs/tickets/map/T-2-second.md\n")
+        self.assertEqual((self.repo / "docs/tickets/.next-id").read_text(), "49\n")
 
     def test_the_slug_keeps_only_plain_letters_and_digits(self):
         result = self.new("Préférences: écrasées après l'hydratation (2 fois) !")
 
-        self.assertEqual(
-            result.stdout,
-            "docs/tickets/map/T-1-preferences-ecrasees-apres-l-hydratation-2-fois.md\n",
-        )
+        self.assertFiled(result, "map", "preferences-ecrasees-apres-l-hydratation-2-fois")
 
     def test_a_long_slug_is_cut_between_words(self):
         result = self.new("one two three four five six seven eight nine ten eleven twelve thirteen")
 
-        self.assertEqual(
-            result.stdout,
-            "docs/tickets/map/T-1-one-two-three-four-five-six-seven-eight-nine-ten-eleven.md\n",
+        self.assertFiled(
+            result, "map", "one-two-three-four-five-six-seven-eight-nine-ten-eleven"
         )
 
     def test_works_from_a_subfolder_of_the_repo(self):
         subfolder = self.repo / "src/deep"
         subfolder.mkdir(parents=True)
 
-        result = self.tickets(
-            "new", "--area", "map", "--category", "bug", "--origin", "agent", "Deep", cwd=subfolder
-        )
+        result = self.new("Deep", cwd=subfolder)
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.repo / "docs/tickets/map/T-1-deep.md").is_file())
+        self.assertFiled(result, "map", "deep")
 
     def test_refuses_an_area_the_project_part_does_not_list(self):
         result = self.new(area="elevation")
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("elevation", result.stderr)
-        self.assertEqual(self.counter(), "1\n")
         self.assertFalse((self.repo / "docs/tickets/elevation").exists())
 
     def test_refuses_a_repo_with_no_project_part(self):
@@ -269,11 +331,87 @@ class NewTest(TrackerCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class CheckCase(TrackerCase):
-    def setUp(self):
-        super().setUp()
-        self.write("docs/tickets/.next-id", "50\n")
+VOWEL, CONSONANT = "[aeiou]", "[bcdfgjklmnprstvz]"
+# The shapes of a drawn word, and how many words each has: 5 vowels, 16 consonants, and an `h`
+# that may also open a `helo`.
+SHAPES = {
+    "VCV": (f"{VOWEL}{CONSONANT}{VOWEL}", 400),
+    "VCCV": (f"{VOWEL}({CONSONANT})\\1{VOWEL}", 400),
+    "CVC": (f"{CONSONANT}{VOWEL}{CONSONANT}", 1280),
+    "CVVC": (f"{CONSONANT}({VOWEL})\\1{CONSONANT}", 1280),
+    "CVCV": (f"(?:h|{CONSONANT}){VOWEL}{CONSONANT}{VOWEL}", 6800),
+    "VCVC": (f"{VOWEL}{CONSONANT}{VOWEL}{CONSONANT}", 6400),
+}
 
+
+def shape(word):
+    """The shape of a drawn word that this one has, like `CVCV`, or None."""
+    shapes = [name for name, (pattern, _) in SHAPES.items() if re.fullmatch(pattern, word)]
+    return shapes[0] if shapes else None
+
+
+class DrawTest(unittest.TestCase):
+    """The draw of a word ID, called in the script itself: a command draws one key at a time."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Reads the script without compiling it to a file, and without running a command.
+        cls.script = runpy.run_path(str(SCRIPT), run_name="tickets")
+        # Enough for each word of three letters to come about 15 times.
+        cls.keys = cls.draw(250_000)
+        cls.words = [key.rstrip("0123456789") for key in cls.keys]
+
+    @classmethod
+    def draw(cls, count, seed=38):
+        generator = random.Random(seed)
+        return [cls.script["draw_key"](generator) for _ in range(count)]
+
+    def test_every_word_has_one_of_the_shapes(self):
+        self.assertEqual({word for word in set(self.words) if shape(word) is None}, set())
+
+    def test_each_shape_comes_as_often_as_its_share_of_the_words(self):
+        shapes = Counter()
+        for word, times in Counter(self.words).items():
+            shapes[shape(word)] += times
+
+        self.assertEqual(set(shapes), set(SHAPES))
+        words = sum(count for _, count in SHAPES.values())
+        for name, (_, count) in SHAPES.items():
+            share = shapes[name] / len(self.words)
+            # The rude words, a few in each hundred of a shape, make it a little rarer.
+            self.assertAlmostEqual(share / (count / words), 1, delta=0.05, msg=name)
+
+    def test_every_word_of_three_letters_is_drawn(self):
+        vowels, consonants = "aeiou", "bcdfgjklmnprstvz"
+        three = {a + b + c for a in vowels for b in consonants for c in vowels}
+        three |= {a + b + c for a in consonants for b in vowels for c in consonants}
+
+        drawn = {word for word in self.words if len(word) == 3}
+        self.assertEqual(drawn, three - self.script["RUDE_WORDS"])
+
+    def test_the_number_is_between_1_and_99_with_no_leading_zero(self):
+        numbers = {key[len(word) :] for key, word in zip(self.keys, self.words)}
+
+        self.assertEqual(numbers, {str(number) for number in range(1, 100)})
+
+    def test_the_same_seed_gives_the_same_keys(self):
+        self.assertEqual(self.draw(50, seed=7), self.draw(50, seed=7))
+        self.assertNotEqual(self.draw(50, seed=7), self.draw(50, seed=8))
+
+    def test_the_rude_list_holds_only_words_the_shapes_can_give(self):
+        rude = self.script["RUDE_WORDS"]
+
+        self.assertEqual({word for word in rude if shape(word) is None}, set())
+
+    def test_the_rude_list_holds_french_and_english_words(self):
+        self.assertLessEqual({"con", "cul", "bite", "pute"}, self.script["RUDE_WORDS"])
+        self.assertLessEqual({"cum", "fag", "anus", "coon"}, self.script["RUDE_WORDS"])
+
+    def test_no_draw_gives_a_rude_word(self):
+        self.assertEqual(set(self.words) & self.script["RUDE_WORDS"], set())
+
+
+class CheckCase(TrackerCase):
     def assertConforms(self):
         result = self.tickets("check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -290,6 +428,9 @@ class CheckCase(TrackerCase):
 
 class CheckTicketTest(CheckCase):
     PATH = "docs/tickets/map/T-1-the-map-loses-its-position.md"
+    SPEC = "docs/work/last-camera/spec.md"
+    # Keys that are neither a number nor one to four letters then a number from 1 to 99.
+    MALFORMED = ["ab", "abcde1", "ab123", "ab07", "ab0", "AB1", "1ab"]
 
     def test_an_empty_tracker_conforms(self):
         self.assertConforms()
@@ -316,11 +457,6 @@ class CheckTicketTest(CheckCase):
         self.write("docs/tickets/map/old/T-1-a.md", ticket(1))
 
         self.assertViolation("docs/tickets/map/old/T-1-a.md", "Area")
-
-    def test_a_counter_that_is_not_plain_digits(self):
-        self.write("docs/tickets/.next-id", "²\n")
-
-        self.assertViolation("docs/tickets/.next-id", "number")
 
     def test_a_ticket_filed_by_new_conforms(self):
         self.new()
@@ -472,19 +608,14 @@ class CheckTicketTest(CheckCase):
         (self.repo / "docs/tickets/recording/T-2-other.md").unlink()
         self.assertViolation("docs/tickets/recording/T-1-other.md", self.PATH)
 
-    def test_ids_are_below_the_counter(self):
-        self.write("docs/tickets/map/T-49-a.md", ticket(49))
+    def test_a_counter_file_left_over_is_ignored(self):
+        self.write("docs/tickets/map/T-50-a.md", ticket(50))
         self.assertConforms()
 
-        self.write("docs/tickets/map/T-50-b.md", ticket(50))
-        self.assertViolation("docs/tickets/map/T-50-b.md", "counter")
-
-    def test_the_counter_exists_and_holds_a_number(self):
-        self.write("docs/tickets/.next-id", "soon\n")
-        self.assertViolation("docs/tickets/.next-id", "number")
-
-        (self.repo / "docs/tickets/.next-id").unlink()
-        self.assertViolation("docs/tickets/.next-id", "missing")
+        for left in ["51\n", "7\n", "soon\n", "²\n", ""]:
+            with self.subTest(left):
+                self.write("docs/tickets/.next-id", left)
+                self.assertConforms()
 
     def test_the_area_folder_is_listed_in_the_project_part(self):
         self.write("docs/tickets/recording/T-1-a.md", ticket(1))
@@ -504,7 +635,7 @@ class CheckTicketTest(CheckCase):
         self.assertConforms()
 
         self.write("docs/tickets/map/notes.md", ticket(2))
-        self.assertViolation("docs/tickets/map/notes.md", "T-<n>-<slug>.md")
+        self.assertViolation("docs/tickets/map/notes.md", "not named T-<id>-<slug>.md")
 
     def test_the_title_carries_the_id(self):
         self.write(self.PATH, ticket(1, title="# T-1: any words"))
@@ -541,6 +672,60 @@ class CheckTicketTest(CheckCase):
         self.write(self.PATH, ticket(1, {"blocked_by": "[T-2]"}))
 
         self.assertViolation(self.PATH, "T-2")
+
+    def test_numbers_and_words_block_each_other_and_close_together(self):
+        self.write("docs/tickets/map/T-38-a.md", ticket(38, {"blocked_by": "[T-ivi8]"}))
+        self.write("docs/tickets/recording/T-ivi8-b.md", ticket("ivi8", {"blocked_by": "[T-38]"}))
+        self.write(self.SPEC, SPEC.replace("closes: []", "closes: [T-38, T-ivi8]"))
+
+        self.assertConforms()
+
+    def test_a_word_is_one_to_four_letters_then_one_or_two_digits(self):
+        for key in ["a1", "ko3", "tolu52", "zzzz99"]:
+            with self.subTest(key=key):
+                path = self.write(f"docs/tickets/map/T-{key}-a.md", ticket(key))
+                self.write(self.PATH, ticket(1, {"blocked_by": f"[T-{key}]"}))
+                self.assertConforms()
+                path.unlink()
+
+    def test_a_key_of_another_shape_is_refused(self):
+        for key in self.MALFORMED:
+            with self.subTest(key=key, where="file name"):
+                path = self.write(f"docs/tickets/map/T-{key}-a.md", ticket(key))
+                self.assertViolation(f"docs/tickets/map/T-{key}-a.md", "not named")
+                path.unlink()
+            with self.subTest(key=key, where="title"):
+                path = self.write("docs/tickets/map/T-ab1-a.md", ticket(key))
+                self.assertViolation("docs/tickets/map/T-ab1-a.md", "# T-ab1: ")
+                path.unlink()
+            with self.subTest(key=key, where="blocked_by"):
+                path = self.write(self.PATH, ticket(1, {"blocked_by": f"[T-{key}]"}))
+                self.assertViolation(self.PATH, f"`T-{key}`, which is not a Ticket ID")
+                path.unlink()
+            with self.subTest(key=key, where="closes"):
+                path = self.write(self.SPEC, SPEC.replace("closes: []", f"closes: [T-{key}]"))
+                self.assertViolation(self.SPEC, f"`T-{key}`, which is not a Ticket ID")
+                path.unlink()
+
+    def test_a_word_that_names_no_open_ticket_does_not_resolve(self):
+        self.write(self.PATH, ticket(1, {"blocked_by": "[T-ivi8]"}))
+
+        self.assertViolation(self.PATH, "T-ivi8, which is not an open Ticket")
+
+    def test_the_title_of_a_word_ticket_carries_its_id(self):
+        path = "docs/tickets/map/T-ivi8-a.md"
+        for title in ["# T-ivi9: another word", "# T-8: a number", "Just words"]:
+            with self.subTest(title=title):
+                self.write(path, ticket("ivi8", title=title))
+                self.assertViolation(path, "# T-ivi8: ")
+
+    def test_word_ids_are_unique(self):
+        self.write("docs/tickets/map/T-ivi8-a.md", ticket("ivi8"))
+        self.write("docs/tickets/recording/T-ivi8-b.md", ticket("ivi8"))
+
+        self.assertViolation(
+            "docs/tickets/recording/T-ivi8-b.md", "T-ivi8 is also docs/tickets/map/T-ivi8-a.md"
+        )
 
 
 class CheckProjectPartTest(CheckCase):
@@ -758,10 +943,6 @@ class TableCase(TrackerCase):
     TICKET = "docs/tickets/map/T-1-the-map-loses-its-position.md"
     SPEC = "docs/work/last-camera/spec.md"
 
-    def setUp(self):
-        super().setUp()
-        self.write("docs/tickets/.next-id", "50\n")
-
     def table(self, *ids):
         result = self.tickets("table", *ids)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -833,6 +1014,97 @@ class TableTicketTest(TableCase):
         self.write(self.SPEC, SPEC.replace("closes: []", "closes: [T-1]"))
 
         self.assertEqual(self.flags(), "in progress in last-camera")
+
+    def test_a_word_ticket_has_the_row_and_the_flags_of_a_numbered_one(self):
+        self.write(
+            "docs/tickets/map/T-ivi8-a.md", ticket("ivi8", {**READY, "blocked_by": "[T-38]"}, BRIEF)
+        )
+        self.write("docs/tickets/map/T-38-b.md", ticket(38, {"blocked_by": "[T-kal3]"}))
+        self.write("docs/tickets/map/T-kal3-c.md", ticket("kal3"))
+        self.write(self.SPEC, SPEC.replace("closes: []", "closes: [T-kal3]"))
+
+        rows = self.rows()
+        self.assertEqual(
+            rows["T-ivi8"],
+            [
+                "T-ivi8",
+                "the map loses its position",
+                "ready-to-implement",
+                "S",
+                "next",
+                "blocked by T-38",
+                "/implement T-ivi8",
+            ],
+        )
+        self.assertEqual(rows["T-38"][5], "blocked by T-kal3")
+        self.assertEqual(rows["T-kal3"][5], "in progress in last-camera")
+        self.assertEqual(rows["last-camera"][4], "T-kal3")
+
+    def test_tickets_of_one_priority_come_oldest_filed_first(self):
+        for key, filed in [("2", "2026-11-20"), ("kal3", "2026-10-31"), ("10", "2025-12-01")]:
+            self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, {"filed": filed}))
+
+        self.assertEqual(list(self.rows())[1:], ["T-10", "T-kal3", "T-2"])
+
+    def test_priority_comes_before_the_date_filed(self):
+        self.write(self.TICKET, ticket(1, {"priority": "next", "filed": "2026-10-20"}))
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, {"priority": "now", "filed": "2026-11-20"}))
+
+        self.assertEqual(list(self.rows())[1:], ["T-2", "T-1"])
+
+    def test_a_ticket_without_a_valid_date_comes_after_the_dated_ones(self):
+        for key, filed in [(1, ""), (2, "[2026-10-01]"), (3, "2026-02-30"), (4, "2026-11-20")]:
+            self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, {"filed": filed}))
+
+        self.assertEqual(list(self.rows())[1:], ["T-4", "T-1", "T-2", "T-3"])
+
+    def test_numbers_filed_the_same_day_come_in_their_order_then_words(self):
+        for key in ["kal3", "10", "ivi8", "9"]:
+            self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key))
+
+        self.assertEqual(list(self.rows())[1:], ["T-9", "T-10", "T-ivi8", "T-kal3"])
+
+    def test_given_a_word_id_it_prints_only_that_row(self):
+        self.write(self.TICKET, ticket(1))
+        self.write("docs/tickets/map/T-ivi8-b.md", ticket("ivi8"))
+
+        self.assertEqual(list(self.rows("T-ivi8")), ["ID", "T-ivi8"])
+
+    def test_an_id_may_be_given_in_any_case_with_or_without_its_prefix(self):
+        for key in [38, "ivi8", "tolu52"]:
+            self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key))
+
+        for given, shown in [
+            *((form, "T-ivi8") for form in ["ivi8", "IVI8", "T-ivi8", "t-IVI8", "Tivi8", "tivi8"]),
+            *((form, "T-38") for form in ["38", "T38", "t38", "t-38", "T-38"]),
+            *((form, "T-tolu52") for form in ["tolu52", "Tolu52", "T-tolu52", "ttolu52"]),
+        ]:
+            with self.subTest(given):
+                self.assertEqual(list(self.rows(given)), ["ID", shown])
+
+    def test_given_what_names_no_ticket_it_stops_and_repeats_it(self):
+        self.write("docs/tickets/map/T-ivi8-a.md", ticket("ivi8"))
+
+        for given in ["zul4", "T9", "t-zul4", "T--ivi8", "T ivi8", "ivi", "ivi08", "last-camera"]:
+            with self.subTest(given):
+                result = self.tickets("table", "--", given)
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, f"tickets: no Ticket {given} in the Tracker\n")
+
+    def test_a_leading_t_that_reads_as_prefix_or_as_letter_of_two_tickets_stops(self):
+        self.write("docs/tickets/map/T-ivi8-a.md", ticket("ivi8"))
+        self.write("docs/tickets/map/T-tivi8-b.md", ticket("tivi8"))
+
+        result = self.tickets("table", "tivi8")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("T-tivi8 or T-ivi8", result.stderr)
+        for given in ["T-tivi8", "T-ivi8", "ivi8"]:
+            with self.subTest(given):
+                self.assertEqual(len(self.rows(given)), 2)
 
     def test_a_ticket_with_no_commit_for_the_stale_delay_is_flagged_stale(self):
         self.write(self.TICKET, ticket(1))
@@ -1030,7 +1302,7 @@ class TableSignalsTest(TableCase):
 
         self.assertEqual(
             self.section("Unfinished work"),
-            ["- uncommitted: docs/tickets/.next-id", f"- uncommitted: {path}"],
+            [f"- uncommitted: {path}"],
         )
 
     def test_reports_branches_not_merged_into_the_default_branch(self):
@@ -1174,13 +1446,13 @@ class NextCase(TableCase):
         """The line recommends that command, and gives a reason."""
         self.assertRegex(self.next_line(*ids), rf"^Next: {command}: \S")
 
-    def ready(self, number, priority="next", size="S", **fields):
+    def ready(self, key, priority="next", size="S", **fields):
         values = {"triage": "ready-to-implement", "priority": priority, "size": size, **fields}
-        self.write(f"docs/tickets/map/T-{number}-x.md", ticket(number, values, BRIEF))
+        self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, values, BRIEF))
 
-    def waiting(self, number, **fields):
+    def waiting(self, key, **fields):
         values = {"triage": "needs-human", **fields}
-        self.write(f"docs/tickets/map/T-{number}-x.md", ticket(number, values, self.WAITING))
+        self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, values, self.WAITING))
 
     def folder(self, slug, *statuses, closes=""):
         self.write(f"docs/work/{slug}/spec.md", SPEC.replace("closes: []", f"closes: [{closes}]"))
@@ -1356,6 +1628,12 @@ class NextTest(NextCase):
         self.ready(4, "now", size="M")
 
         self.assert_next("/to-spec T-4")
+
+    def test_of_two_tickets_of_one_priority_the_older_filed_one_is_named(self):
+        self.ready(1, filed="2026-11-20")
+        self.ready("kal3", filed="2026-10-31")
+
+        self.assert_next("/implement T-kal3")
 
     def test_a_blocked_ticket_is_passed_over(self):
         self.ready(1, "now", blocked_by="[T-2]")
@@ -1618,6 +1896,24 @@ class NextForTicketsTest(NextCase):
             "priority `later`, with no flag",
         )
 
+    def test_a_blocker_is_followed_from_a_word_to_a_number_and_back(self):
+        self.ready("ivi8", blocked_by="[T-38]")
+        self.ready(38, blocked_by="[T-kal3]")
+        self.ready("kal3")
+
+        self.assertEqual(
+            self.next_line("T-ivi8"),
+            "Next: /implement T-kal3: T-ivi8 is blocked by T-38: T-38 is blocked by T-kal3: "
+            "T-kal3 is `ready-to-implement`, size S, priority `next`, with no flag",
+        )
+        self.assert_next("/implement T-kal3")
+
+    def test_word_tickets_that_block_each_other_are_a_loop(self):
+        self.ready("ivi8", blocked_by="[T-kal3]")
+        self.ready("kal3", blocked_by="[T-ivi8]")
+
+        self.assertIn("in a loop", self.next_line("T-ivi8"))
+
     def test_a_blocker_that_is_blocked_stands_in_through_its_own_blocker(self):
         self.ready(1, blocked_by="[T-2]")
         self.ready(2, blocked_by="[T-3]")
@@ -1859,10 +2155,6 @@ class CloseCase(TrackerCase):
     PLAN = FOLDER + "/plan.md"
     TASKS = [FOLDER + "/01-remember-the-camera.md", FOLDER + "/02-restore-it.md"]
     ARCHIVE = "docs/specs-archives/2026-11-20-last-camera.md"
-
-    def setUp(self):
-        super().setUp()
-        self.write("docs/tickets/.next-id", "50\n")
 
     def work_folder(self, statuses=("done", "done"), closes="[T-1]"):
         """A Work folder closing T-1, beside T-2 which it does not close."""
@@ -2118,6 +2410,155 @@ class CloseWorkFolderTest(CloseCase):
         self.assertIn("kept T-1", result.stdout)
 
 
+class CloseWordTicketTest(CloseCase):
+    """The Close-out where the Tickets have a word for ID, beside a numbered one."""
+
+    WORD = "docs/tickets/map/T-ivi8-a.md"
+    OTHER = "docs/tickets/recording/T-38-b.md"
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.WORD, ticket("ivi8"))
+        self.write(self.OTHER, ticket(38, {"blocked_by": "[T-ivi8, T-kal3]"}))
+        self.write("docs/tickets/map/T-kal3-c.md", ticket("kal3"))
+
+    def test_closes_that_ticket_and_takes_its_id_out_of_the_lists(self):
+        self.commit()
+
+        result = self.close("T-ivi8")
+
+        self.assertClosed(result)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"deleted {self.WORD}", f"removed T-ivi8 from `blocked_by` in {self.OTHER}"],
+        )
+        self.assertIn("blocked_by: [T-kal3]", (self.repo / self.OTHER).read_text())
+        self.assertCheckPasses()
+
+    def test_refuses_a_ticket_that_a_work_folder_closes(self):
+        self.work_folder(closes="[T-ivi8]")
+
+        result = self.close("T-ivi8")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("T-ivi8 is closed by the Work folder last-camera", result.stderr)
+        self.assertTrue(self.exists(self.WORD))
+
+    def test_refuses_an_id_that_is_no_ticket(self):
+        result = self.close("T-zul4")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no Ticket T-zul4 in the Tracker", result.stderr)
+
+    def test_takes_the_id_in_any_case_with_or_without_its_prefix(self):
+        self.commit()
+
+        for given, path in [
+            *((form, self.WORD) for form in ["ivi8", "T-ivi8", "t-IVI8", "Tivi8"]),
+            *((form, self.OTHER) for form in ["38", "T38", "t-38", "T-38"]),
+        ]:
+            with self.subTest(given):
+                result = self.close(given)
+
+                self.assertClosed(result)
+                self.assertEqual(result.stdout.splitlines()[0], f"deleted {path}")
+                self.git("checkout", "-q", "--", "docs")
+
+    def test_an_id_in_any_form_that_is_no_ticket_and_no_folder_stops(self):
+        for given in ["zul4", "T9", "t-zul4", "T-9"]:
+            with self.subTest(given):
+                result = self.close(given)
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, f"tickets: no Ticket {given} in the Tracker\n")
+
+    def test_what_is_not_an_id_is_the_name_of_a_work_folder(self):
+        for given in ["last-camera", "T--ivi8", "ivi08"]:
+            with self.subTest(given):
+                result = self.close(given)
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, f"tickets: no Work folder docs/work/{given}\n")
+
+    def folder_named(self, name, closes="[]"):
+        """A Work folder of that name, its work done."""
+        self.write(f"docs/work/{name}/spec.md", SPEC.replace("closes: []", f"closes: {closes}"))
+        self.write(f"docs/work/{name}/01-step.md", task(1, {"status": "done"}))
+        self.commit()
+
+    def test_a_work_folder_named_like_an_id_is_closed_when_no_ticket_has_that_id(self):
+        for name in ["zul4", "99", "t-5"]:
+            with self.subTest(name):
+                self.folder_named(name)
+
+                self.assertClosed(self.close(name))
+
+                self.assertTrue(self.exists(f"docs/specs-archives/2026-11-20-{name}.md"))
+                self.assertTrue(self.exists(self.WORD))
+
+    def test_a_name_that_is_both_a_ticket_and_a_work_folder_closes_neither(self):
+        for name, ticket_id in [("ivi8", "T-ivi8"), ("38", "T-38"), ("tivi8", "T-ivi8")]:
+            with self.subTest(name):
+                self.folder_named(name)
+                before = self.files()
+
+                result = self.close(name)
+
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"`{ticket_id}`", result.stderr)
+                self.assertIn(f"`{name}/`", result.stderr)
+                self.assertEqual(self.files(), before)
+
+    def test_the_prefix_names_the_ticket_and_a_final_slash_the_work_folder(self):
+        self.folder_named("ivi8")
+
+        self.assertClosed(self.close("ivi8/"))
+        self.assertTrue(self.exists("docs/specs-archives/2026-11-20-ivi8.md"))
+        self.assertTrue(self.exists(self.WORD))
+
+        self.git("checkout", "-q", "--", "docs")
+        self.assertClosed(self.close("T-ivi8"))
+        self.assertFalse(self.exists(self.WORD))
+        self.assertTrue(self.exists("docs/work/ivi8/spec.md"))
+
+    def test_a_work_folder_named_after_the_ticket_it_closes_is_what_the_name_means(self):
+        self.folder_named("ivi8", closes="[T-ivi8]")
+
+        self.assertClosed(self.close("ivi8"))
+
+        self.assertTrue(self.exists("docs/specs-archives/2026-11-20-ivi8.md"))
+        self.assertFalse(self.exists(self.WORD))
+
+    def test_abandon_takes_the_work_folder_whatever_ticket_shares_its_name(self):
+        self.folder_named("ivi8")
+
+        self.assertClosed(self.close("ivi8", "--abandon", "dropped"))
+
+        self.assertFalse(self.exists("docs/work/ivi8"))
+        self.assertTrue(self.exists(self.WORD))
+
+    def test_abandon_refuses_a_ticket_in_any_form(self):
+        self.commit()
+
+        for given in ["T-ivi8", "ivi8", "T38"]:
+            with self.subTest(given):
+                result = self.close(given, "--abandon", "dropped")
+
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("`--abandon` is for a Work folder", result.stderr)
+
+    def test_closing_the_work_folder_deletes_it_and_the_numbered_one(self):
+        self.work_folder(closes="[T-ivi8, T-38]")
+
+        self.assertClosed(self.close("last-camera"))
+
+        self.assertFalse(self.exists(self.WORD))
+        self.assertFalse(self.exists(self.OTHER))
+        self.assertTrue(self.exists("docs/tickets/map/T-kal3-c.md"))
+        self.assertTrue(self.exists(self.TICKET))
+        self.assertCheckPasses()
+
+
 class CloseFreeFormFolderTest(CloseCase):
     """A Work folder with no spec and no Task: notes kept while some work went on."""
 
@@ -2284,10 +2725,6 @@ class GuardTest(TrackerCase):
 
     TICKET = "docs/tickets/map/T-1-the-map-loses-its-position.md"
 
-    def setUp(self):
-        super().setUp()
-        self.write("docs/tickets/.next-id", "50\n")
-
     def guard(self, fields=None, body=BRIEF):
         self.write(self.TICKET, ticket(1, {**READY, **(fields or {})}, body))
         return self.tickets("guard", "T-1")
@@ -2304,6 +2741,58 @@ class GuardTest(TrackerCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "T-1: the map loses its position\n")
+
+    def test_passes_a_ready_word_ticket_and_prints_its_title(self):
+        self.write("docs/tickets/map/T-ivi8-a.md", ticket("ivi8", READY, BRIEF))
+
+        result = self.tickets("guard", "T-ivi8")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "T-ivi8: the map loses its position\n")
+
+    def test_takes_the_id_in_any_case_with_or_without_its_prefix(self):
+        for key in [38, "ivi8"]:
+            self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, READY, BRIEF))
+
+        for given, shown in [
+            *((form, "T-ivi8") for form in ["ivi8", "T-ivi8", "t-IVI8", "Tivi8"]),
+            *((form, "T-38") for form in ["38", "T38", "t-38", "T-38"]),
+        ]:
+            with self.subTest(given):
+                result = self.tickets("guard", given)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, f"{shown}: the map loses its position\n")
+
+    def test_stops_on_what_names_no_ticket_and_repeats_it(self):
+        self.write(self.TICKET, ticket(1, READY, BRIEF))
+
+        for given in ["zul4", "T9", "T-9", "T--1", "last-camera"]:
+            with self.subTest(given):
+                result = self.tickets("guard", given)
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, f"tickets: no Ticket {given} in the Tracker\n")
+
+    def test_refuses_a_word_ticket_that_is_blocked_and_in_progress(self):
+        self.write(
+            "docs/tickets/map/T-ivi8-a.md",
+            ticket("ivi8", {**READY, "blocked_by": "[T-38, T-kal3]"}, BRIEF),
+        )
+        self.write("docs/tickets/map/T-38-b.md", ticket(38))
+        self.write("docs/tickets/map/T-kal3-c.md", ticket("kal3"))
+        self.write("docs/work/last-camera/spec.md", SPEC.replace("closes: []", "closes: [T-ivi8]"))
+
+        result = self.tickets("guard", "T-ivi8")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "T-ivi8 is blocked by T-38 T-kal3, still open",
+                "T-ivi8 is in progress in the Work folder last-camera, which builds it",
+            ],
+        )
 
     def test_refuses_a_label_that_is_not_ready_to_implement(self):
         result = self.guard({"triage": "needs-triage"})
@@ -2380,6 +2869,176 @@ class GuardTest(TrackerCase):
         result = self.tickets("guard", "T-1")
 
         self.assertRefused(result, "no frontmatter", "`tickets check`")
+
+
+class SharedIdTest(TrackerCase):
+    """Two Ticket files under one ID: every command says so, and none acts on that ID."""
+
+    OTHER = "docs/tickets/map/T-5-other.md"
+
+    def pair(self, key, areas=("map", "recording"), second=None):
+        """Two ready Tickets under one ID, `second` being the fields and body of the second.
+        Returns their paths."""
+        paths = [f"docs/tickets/{area}/T-{key}-{name}.md" for area, name in zip(areas, "ab")]
+        self.write(paths[0], ticket(key, READY, BRIEF))
+        self.write(paths[1], ticket(key, *(second or (READY, BRIEF))))
+        return paths
+
+    def warning(self, key, paths):
+        return f"warning: T-{key} names two Tickets: {', '.join(paths)}\n"
+
+    def test_table_warns_naming_both_files_then_prints_the_whole_table(self):
+        for key, areas in [(1, ("map", "recording")), ("ivi8", ("map", "map"))]:
+            with self.subTest(key):
+                paths = self.pair(key, areas)
+
+                result = self.tickets("table")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                warning = self.warning(key, paths)
+                self.assertTrue(result.stdout.startswith(warning + "## Tickets\n"), result.stdout)
+                self.assertEqual(result.stdout.count(f"\n| T-{key} |"), 2)
+                self.assertIn("\nNext: ", result.stdout)
+                for path in paths:
+                    (self.repo / path).unlink()
+
+    def contents(self):
+        """Every file of the Worklist with its text."""
+        files = (path for path in (self.repo / "docs").rglob("*") if path.is_file())
+        return {path.relative_to(self.repo).as_posix(): path.read_text() for path in files}
+
+    def assertRefuses(self, result, key, paths):
+        """The refusal is one line, printed under the warning, and nothing else is."""
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, self.warning(key, paths))
+        self.assertEqual(
+            result.stderr,
+            f"tickets: T-{key} names two Tickets: {', '.join(paths)}: rename one by hand "
+            "(file name, title, mentions), then run again\n",
+        )
+
+    def test_a_command_given_that_id_refuses_and_changes_no_file(self):
+        self.write(self.OTHER, ticket(5, READY, BRIEF))
+        for key, typed in [(1, ["T-1", "1"]), ("ivi8", ["T-ivi8", "IVI8"])]:
+            paths = self.pair(key)
+            self.commit()
+            before = self.contents()
+            for given in typed:
+                for args in (["table"], ["table", "T-5"], ["guard"], ["close"]):
+                    with self.subTest(args=args, given=given):
+                        self.assertRefuses(self.tickets(*args, given), key, paths)
+                        self.assertEqual(self.contents(), before)
+            for path in paths:
+                (self.repo / path).unlink()
+
+    def test_an_open_ticket_and_a_rejected_one_share_an_id_too(self):
+        rejected = {"triage": "rejected"}, "\n## Rejected\n\nNo.\n"
+        paths = self.pair(1, second=rejected)
+        self.commit()
+
+        self.assertTrue(self.tickets("table").stdout.startswith(self.warning(1, paths)))
+        for command in ("table", "guard", "close"):
+            with self.subTest(command):
+                self.assertRefuses(self.tickets(command, "T-1"), 1, paths)
+        self.assertTrue(all(self.exists(path) for path in paths))
+
+    def test_guard_and_close_on_another_ticket_warn_and_do_their_work(self):
+        paths = self.pair(1)
+        self.write(self.OTHER, ticket(5, READY, BRIEF))
+        self.commit()
+
+        guarded = self.tickets("guard", "T-5")
+        closed = self.tickets("close", "T-5")
+
+        self.assertEqual(guarded.returncode, 0, guarded.stderr)
+        self.assertEqual(
+            guarded.stdout, self.warning(1, paths) + "T-5: the map loses its position\n"
+        )
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertEqual(closed.stdout, self.warning(1, paths) + f"deleted {self.OTHER}\n")
+        self.assertFalse(self.exists(self.OTHER))
+        self.assertTrue(all(self.exists(path) for path in paths))
+
+    def work_folder(self, closes):
+        self.write("docs/work/last-camera/spec.md", SPEC.replace("closes: []", f"closes: {closes}"))
+        self.write("docs/work/last-camera/01-one-step.md", task(1, {"status": "done"}))
+        self.commit()
+
+    def test_close_refuses_a_work_folder_that_closes_that_id_and_changes_no_file(self):
+        self.write(self.OTHER, ticket(5, READY, BRIEF))
+        rejected = {"triage": "rejected"}, "\n## Rejected\n\nNo.\n"
+        for second in (None, rejected):
+            with self.subTest(second=second):
+                paths = self.pair(1, second=second)
+                self.work_folder("[T-5, T-1]")
+                before = self.contents()
+
+                self.assertRefuses(self.tickets("close", "last-camera"), 1, paths)
+
+                self.assertEqual(self.contents(), before)
+
+    def test_close_on_a_work_folder_that_does_not_close_that_id_warns_and_closes_it(self):
+        paths = self.pair(1)
+        self.write(self.OTHER, ticket(5, READY, BRIEF))
+        self.work_folder("[T-5]")
+
+        result = self.tickets("close", "last-camera")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith(self.warning(1, paths)), result.stdout)
+        self.assertFalse(self.exists("docs/work/last-camera"))
+        self.assertFalse(self.exists(self.OTHER))
+        self.assertTrue(all(self.exists(path) for path in paths))
+
+    def test_a_work_folder_that_closes_that_id_may_still_be_abandoned(self):
+        paths = self.pair(1)
+        self.work_folder("[T-1]")
+
+        result = self.tickets("close", "last-camera", "--abandon", "superseded")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith(self.warning(1, paths)), result.stdout)
+        self.assertFalse(self.exists("docs/work/last-camera"))
+        self.assertTrue(all(self.exists(path) for path in paths))
+
+    def test_search_warns_then_prints_its_matches(self):
+        paths = self.pair("ivi8")
+
+        result = self.tickets("search", "restart")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            result.stdout.startswith(self.warning("ivi8", paths) + "2 of 2 files match `restart`"),
+            result.stdout,
+        )
+        for path in paths:
+            self.assertIn(f"\n==> {path}: restart\n", result.stdout)
+
+    def test_every_shared_id_has_its_warning_in_the_order_of_the_ids(self):
+        words, tens, twos = self.pair("ivi8"), self.pair(10), self.pair(2)
+        third = "docs/tickets/recording/T-2-c.md"
+        self.write(third, ticket(2, READY, BRIEF))
+
+        output = self.tickets("table").stdout
+
+        self.assertEqual(
+            output[: output.index("## Tickets")],
+            f"warning: T-2 names 3 Tickets: {', '.join([*twos, third])}\n"
+            + self.warning(10, tens)
+            + self.warning("ivi8", words),
+        )
+
+    def test_with_no_shared_id_nothing_is_said_of_it(self):
+        self.write(self.OTHER, ticket(5, READY, BRIEF))
+        self.write("docs/tickets/recording/T-50-b.md", ticket(50))
+        self.commit()
+
+        for line in ("table", "table T-5", "search map", "guard T-5", "close T-5"):
+            with self.subTest(line):
+                result = self.tickets(*line.split())
+
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertNotRegex(result.stdout, "warning:|names two")
 
 
 class DiffTest(TrackerCase):
@@ -2662,7 +3321,6 @@ class AuditTest(TrackerCase):
 
     def test_runs_in_a_repo_with_no_tracker(self):
         (self.repo / PROJECT_PART_PATH).unlink()
-        (self.repo / "docs/tickets/.next-id").unlink()
         self.commit("no tracker")
         self.git("tag", "bare")
         (self.repo / "tests/test_map.py").unlink()
@@ -2737,7 +3395,6 @@ class SearchTest(TrackerCase):
 
     def setUp(self):
         super().setUp()
-        self.write("docs/tickets/.next-id", "10\n")
         self.write(self.HYDRATION, ticket(1, body="A failed Hydration overwrites them.\n"))
         self.write(self.REJECTED, ticket(2, {"triage": "rejected"}, "\n## Rejected\n\nNo.\n"))
         self.write(self.SPEC, SPEC)
@@ -2769,6 +3426,21 @@ class SearchTest(TrackerCase):
         output = self.search("rejected")
 
         self.assertEqual(self.headers(output), [f"{self.REJECTED}: rejected"])
+
+    def test_searches_word_tickets_listed_after_the_numbered_ones_of_their_area(self):
+        self.write("docs/tickets/map/T-ivi8-a.md", ticket("ivi8", body="Hydration again.\n"))
+        self.write("docs/tickets/map/T-10-b.md", ticket(10, body="Hydration, still.\n"))
+
+        output = self.search("hydration")
+
+        self.assertEqual(
+            self.headers(output),
+            [
+                f"{self.HYDRATION}: hydration",
+                "docs/tickets/map/T-10-b.md: hydration",
+                "docs/tickets/map/T-ivi8-a.md: hydration",
+            ],
+        )
 
     def test_searches_the_spec_and_the_tasks_of_every_work_folder(self):
         self.write("docs/work/offline/spec.md", SPEC.replace("Last camera", "Offline"))
@@ -2841,7 +3513,7 @@ class HelpTest(TrackerCase):
 
     # Each command, a phrase of its behaviour, and the exit codes it can end on.
     COMMANDS = {
-        "new": ("the next ID", "02"),
+        "new": ("an ID drawn at random", "02"),
         "check": ("one line per violation", "012"),
         "table": ("Next:", "02"),
         "close": ("--abandon", "012"),
@@ -2940,6 +3612,47 @@ class HelpTest(TrackerCase):
         self.assertIn("tickets table T-3 T-8", text)
         self.assertIn("stands in", text)
 
+    def test_each_command_taking_a_ticket_says_which_forms_of_an_id_it_takes(self):
+        for command in ("table", "guard", "close"):
+            with self.subTest(command):
+                text = " ".join(self.help(command).split())
+
+                self.assertIn("in any case, the `T` and its hyphen optional", text)
+                for form in ("ivi8", "T-ivi8", "t-IVI8", "Tivi8", "38", "T38", "T-38"):
+                    self.assertIn(f"`{form}`", text)
+
+    def test_each_command_reading_the_tracker_says_what_a_shared_id_does(self):
+        for command in ("table", "guard", "close", "search"):
+            with self.subTest(command):
+                self.assertIn("When two Tickets share an ID", " ".join(self.help(command).split()))
+
+    def test_the_new_command_describes_the_id_and_names_the_seed_variable(self):
+        text = " ".join(self.help("new").split())
+
+        self.assertIn("a word then a number from 1 to 99", text)
+        for shape in ("VCV", "CVC", "CVCV", "VCVC"):
+            self.assertRegex(text, rf"\b{shape}\b")
+        self.assertIn("1 time in 182,000", text)
+        self.assertIn(SEED, text)
+
+    def test_no_help_mentions_a_counter(self):
+        for command in ([], *([command] for command in self.COMMANDS)):
+            with self.subTest(command):
+                self.assertNotRegex(self.help(*command).lower(), r"counter|next-id|next id")
+
+    def test_the_place_of_a_ticket_id_is_written_as_an_id(self):
+        for command in ("table", "guard", "close", "search"):
+            with self.subTest(command):
+                text = self.help(command)
+
+                self.assertIn("T-<id>", text.partition("When two Tickets share an ID")[0])
+                self.assertNotIn("T-<n>", text)
+
+    def test_the_close_command_says_what_a_name_shared_with_a_work_folder_means(self):
+        text = " ".join(self.help("close").split())
+
+        self.assertIn("`T-ivi8` is always the Ticket and `ivi8/` the Work folder", text)
+
     def test_the_audit_command_gives_what_it_lists(self):
         text = " ".join(self.help("audit").split())
 
@@ -2951,6 +3664,15 @@ class HelpTest(TrackerCase):
             "the test-file rules of `tickets diff`",
         ):
             self.assertIn(phrase, text)
+
+    def test_the_table_command_gives_the_order_of_tickets(self):
+        text = " ".join(self.help("table").split())
+
+        self.assertIn(
+            "by priority (now, next, later, none), then by `filed`, oldest first, then by ID, "
+            "numbers in their order before words in alphabetical order",
+            text,
+        )
 
     def test_the_table_command_documents_the_marks(self):
         text = " ".join(self.help("table").split())
@@ -3006,7 +3728,6 @@ class FreshSetup:
         self.template = template.replace("[<area>, <area>]", "[map, recording]")
         self.write("docs/tickets/map/.gitkeep", "")
         self.write("docs/tickets/recording/.gitkeep", "")
-        self.write("docs/tickets/.next-id", "1\n")
 
     def project_part(self, gates=None, squash="true"):
         text = self.template.replace("<true|false>", squash)
@@ -3042,15 +3763,13 @@ class FreshSetup:
         self.assertConforms()
         self.assertIn("squash on close: no", self.tickets("table").stdout)
 
-    def test_the_first_ticket_is_t_1(self):
+    def test_the_first_ticket_is_filed_under_a_drawn_id_with_no_counter(self):
         self.project_part()
 
         result = self.new(area="recording")
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            result.stdout.strip(), "docs/tickets/recording/T-1-the-map-loses-its-position.md"
-        )
+        self.assertFiled(result, "recording", "the-map-loses-its-position")
+        self.assertFalse(self.exists("docs/tickets/.next-id"))
         self.assertConforms()
 
     def test_the_pre_commit_lines_guard_the_worklist_repo(self):
@@ -3118,7 +3837,6 @@ class WorklistCase(TrackerCase):
 
     def setUp(self):
         super().setUp()
-        self.write("docs/tickets/.next-id", "50\n")
         self.write(self.TICKET, ticket(1, {**READY}, BRIEF))
         self.write(self.FOLDER + "/spec.md", SPEC.replace("closes: []", "closes: [T-1]"))
         self.write(self.TASK, task(1, {"status": "done"}))
@@ -3132,13 +3850,10 @@ class WorklistCase(TrackerCase):
 class Shapes:
     """Each command, wherever `docs/` is versioned. One subclass per shape."""
 
-    def test_new_files_the_ticket_and_moves_the_counter(self):
+    def test_new_files_the_ticket(self):
         result = self.new("Offline maps", area="recording")
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "docs/tickets/recording/T-50-offline-maps.md\n")
-        self.assertTrue(self.exists("docs/tickets/recording/T-50-offline-maps.md"))
-        self.assertEqual(self.counter(), "51\n")
+        self.assertFiled(result, "recording", "offline-maps")
 
     def test_check_passes_on_a_conforming_worklist_and_names_a_violation(self):
         result = self.tickets("check")
@@ -3392,10 +4107,9 @@ class NoWorklistRepo:
         check = self.tickets("check")
         table = self.tickets("table")
 
-        self.assertEqual(new.returncode, 0, new.stderr)
-        self.assertTrue(self.exists("docs/tickets/map/T-50-offline-maps.md"))
+        key = self.assertFiled(new, "map", "offline-maps")
         self.assertEqual((check.returncode, check.stdout), (0, ""), check.stderr)
-        self.assertIn("| T-50 | Offline maps | needs-triage |", table.stdout)
+        self.assertIn(f"| T-{key} | Offline maps | needs-triage |", table.stdout)
 
     def test_table_says_docs_is_under_no_git_repo(self):
         self.assertEqual(
@@ -3466,9 +4180,7 @@ class InsideTheWorklistRepoTest(WorklistCase):
             "new", "--area", "map", "--category", "bug", "--origin", "owner", "Offline maps", cwd=self.docs
         )
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "docs/tickets/map/T-50-offline-maps.md\n")
-        self.assertTrue(self.exists("docs/tickets/map/T-50-offline-maps.md"))
+        self.assertFiled(result, "map", "offline-maps")
 
     def test_table(self):
         self.commit(date=days_ago(91))
@@ -3611,15 +4323,13 @@ class InsideDocsLinkedIntoABiggerRepoTest(WorklistCase):
         (self.worklist / "docs/agents").mkdir(parents=True)
         (self.worklist / "docs/agents/ticket-tracker.md").write_text(PROJECT_PART)
         (self.worklist / "docs/tickets").mkdir()
-        (self.worklist / "docs/tickets/.next-id").write_text("7\n")
 
         result = self.tickets(
             "new", "--area", "map", "--category", "bug", "--origin", "owner", "Offline maps", cwd=self.docs
         )
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.exists("docs/tickets/map/T-50-offline-maps.md"))
-        self.assertEqual((self.worklist / "docs/tickets/.next-id").read_text(), "7\n")
+        self.assertFiled(result, "map", "offline-maps")
+        self.assertEqual(list((self.worklist / "docs/tickets").rglob("*")), [])
 
     def test_table_reads_the_worklist_repo_and_says_what_it_cannot_check(self):
         self.commit(date=days_ago(91))

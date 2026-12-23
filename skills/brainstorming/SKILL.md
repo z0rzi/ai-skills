@@ -88,6 +88,6 @@ or leave it for the grilling. If they keep talking, the brainstorm continues.
 
 Write no file, no spec and no code unless asked. When the discussion points toward work,
 end on `/to-ticket`, and stop: it cuts the brainstorm into Tickets, one per subject, each
-then grilled on its own with `/grill T-<n>`. In a repo with no Tracker (no
+then grilled on its own with `/grill T-<id>`. In a repo with no Tracker (no
 `docs/agents/ticket-tracker.md`), end on `/grill` instead, which grills the wrap-up in
 this session. A pure discussion ends on the wrap-up.

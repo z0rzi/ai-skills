@@ -85,8 +85,10 @@ Look before asking anything else:
   ```
 
   When the project part is among the signs and `tickets check` prints nothing, the project
-  is already set up: say so and stop. Otherwise leave every file as it is and follow
-  [MIGRATE.md](MIGRATE.md) instead of steps 3 to 5.
+  is already set up: say so, follow only
+  ["What an earlier standard left"](MIGRATE.md#what-an-earlier-standard-left), and stop.
+  Otherwise leave every file as it is and follow [MIGRATE.md](MIGRATE.md) instead of steps
+  3 to 5.
 - **Fresh project**: none of those. Go on to step 3.
 
 The step is done when the three paths, the three documents and the `find` have each been
@@ -148,8 +150,6 @@ None yet.
 
 **The Area folders**: `docs/tickets/<area>/.gitkeep`, one empty file per Area, so git keeps a
 folder that has no Ticket yet.
-
-**The counter**: `docs/tickets/.next-id`, holding `1` and a newline.
 
 **The pre-commit check**, only when the user accepted it. It goes in the Worklist repo: work
 from that repo's root, which is `docs/` when the Worklist repo is separate. Find the place

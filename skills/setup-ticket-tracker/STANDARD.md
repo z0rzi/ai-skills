@@ -32,8 +32,7 @@ a Task, run `tickets check`, fix what it reports, and commit the files by
 docs/
   agents/ticket-tracker.md           the project part
   tickets/
-    .next-id                         the counter: the number the next Ticket gets
-    <area>/T-<n>-<slug>.md           one Ticket
+    <area>/T-<id>-<slug>.md          one Ticket
   work/
     <slug>/                          one Work folder
       spec.md
@@ -93,8 +92,8 @@ uncommitted for a later skill.
    with paths written from `docs/`:
 
    ```
-   git -C docs add -- tickets/map/T-49-hydration.md tickets/.next-id
-   git -C docs commit -m "<subject>" -- tickets/map/T-49-hydration.md tickets/.next-id
+   git -C docs add -- tickets/map/T-49-hydration.md
+   git -C docs commit -m "<subject>" -- tickets/map/T-49-hydration.md
    ```
 
    Naming the paths on both lines keeps everything else out of the commit, staged or not. A
@@ -106,8 +105,6 @@ uncommitted for a later skill.
   one cut, one status.
 - **Worklist files only.** The commit holds no code, in a single-repo project too: there it
   is its own commit on the checked-out branch.
-- **The counter goes with its Ticket.** A Ticket committed for the first time takes
-  `tickets/.next-id` with it.
 - **The subject** follows the commit style of the Worklist repo (`git -C docs log --oneline`)
   and names the Ticket or the Work folder. The script never reads a commit message, so any
   of these commits can be squashed later.
@@ -157,11 +154,25 @@ No other field is allowed. `category`, `triage`, `origin` and `filed` are never 
 
 ### ID
 
-- The ID is `T-<n>`. It is in the file name and in the title, and it is never reused.
-- A new Ticket takes the number in `docs/tickets/.next-id`, and the counter goes up by one.
-  Every Ticket's number is below the counter. Two branches filing a Ticket at once conflict on
-  the counter file, which is the point.
-- Files refer to each other by plain ID (`T-49`), never by file name or wikilink.
+- The ID is `T-` then a key, in the file name and in the title. The key is a whole number
+  (`T-49`), or a word of one to four lower-case letters then one or two digits, the first not
+  a zero (`T-ivi8`). The two forms mix freely, in `blocked_by` and `closes` too.
+- `tickets new` draws a new Ticket's ID at random, in the word form, so a branch or a clone
+  files Tickets without knowing what the others filed. The word has one of four shapes, V a
+  vowel (`a e i o u`) and C a consonant (any other letter but `q`, `w`, `y`, `h` and `x`):
+  VCV, the consonant maybe doubled (`ota`, `otta`); CVC, the vowel maybe doubled (`bal`,
+  `baal`); CVCV, maybe opening on an `h` (`tolu`, `helo`); VCVC (`epic`). No rude word is
+  drawn. Every word is as likely, so two checkouts that each file three Tickets unseen share an
+  ID about 1 time in 182,000, and 1 time in 4,100 when they each file twenty.
+- An ID is unique among the Ticket files, rejected Tickets included. The ID of a closed Ticket
+  may come back, so one met in an old commit or an archived spec can be another Ticket's.
+- **Two files under one ID** can still meet, at a merge or a pull. `tickets check` reports them,
+  `table`, `guard`, `close` and `search` open on a warning naming both, and a command given that
+  ID refuses to act on it. Rename one of the two by hand (file name, title, mentions) to an
+  ID no Ticket has.
+- Files and commit messages refer to a Ticket by its plain ID, in full (`T-49`, `T-ivi8`),
+  never by file name or wikilink. Typed in a command, the case and the `T-` are optional:
+  `ivi8` is `T-ivi8`.
 
 ### Label
 
@@ -204,8 +215,8 @@ project's branch they are on.
 
 Only `/implement` writes a built Ticket, or `/implement-tickets` for each Ticket of its batch,
 save a priority the user gives it outright. Any other skill given one leaves its file
-untouched and gives the user its row from `tickets table T-<n>`: built, it awaits their
-approval, and its Next, `/implement T-<n>`, takes that approval or a rejection of the build.
+untouched and gives the user its row from `tickets table T-<id>`: built, it awaits their
+approval, and its Next, `/implement T-<id>`, takes that approval or a rejection of the build.
 A Ticket found to repeat it is rejected naming it, and nothing of that Ticket moves into the
 built one, whose Brief stays the one built.
 
@@ -222,6 +233,8 @@ built one, whose Brief stays the one built.
 
 - `priority` ranks every Ticket on one scale, whatever its category. `now` is capped by the
   project's soft cap.
+- `tickets table` lists the Tickets by priority (`now`, `next`, `later`, none), then by `filed`,
+  oldest first, then by ID, numbers in their order before words in alphabetical order.
 - An `idea` is a Ticket where whether to do it is undecided. It defaults to `later`. Promoting
   it changes its category to `enhancement`. A **parked idea** is one the user has already
   set aside: category `idea`, priority `later`, label `needs-human`, its `## Waiting on`

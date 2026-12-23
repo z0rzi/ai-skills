@@ -1,7 +1,7 @@
 ---
 name: to-spec
 description: "Turn the current conversation into a spec, then cut it into Tasks and a plan, all in a new Work folder: no interview, just synthesis of what you've already discussed."
-argument-hint: "[T-<n> ... | <slug>]"
+argument-hint: "[T-<id> ... | <slug>]"
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,7 @@ The output is **one Work folder**. The work is described once, in its spec: this
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used here (Ticket, Tracker, Work folder, Task), the spec's frontmatter and the Task's format. The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. When the repo has no `docs/agents/ticket-tracker.md`, tell the user to run `/setup-ticket-tracker`, and stop.
 
-**A slug given** (`/to-spec last-camera`) names a Work folder holding a spec and no Task: a run cut short before its Tasks. Do step 1, read that spec in full and each Ticket its `closes` names, then go on from step 6. A slug that names no such folder (none, no spec, Tasks already): say what the folder holds, and stop.
+**A slug given** (`/to-spec last-camera`; `T-14` and `ivi8` are Ticket IDs) names a Work folder holding a spec and no Task: a run cut short before its Tasks. Do step 1, read that spec in full and each Ticket its `closes` names, then go on from step 6. A slug that names no such folder (none, no spec, Tasks already): say what the folder holds, and stop.
 
 ## Process
 
@@ -31,7 +31,7 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
    ```markdown
    ---
    date: 2026-11-20
-   closes: [T-14, T-22]
+   closes: [T-14, T-ivi8]
    ---
    # <Title of the work>
    ```

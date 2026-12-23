@@ -145,7 +145,7 @@ A bug outside the Task in hand, found by you or reported by an implementer, is *
 
 1. `tickets new --area <area> --category bug --origin agent "<title>"`, the Area being where the fix lands.
 2. In the file it printed, add `from: <slug>` to the frontmatter and write what was seen and how to reproduce it.
-3. Commit the Ticket with the counter by the commit rule.
+3. Commit the Ticket's file alone, by the commit rule.
 
 It becomes a Task of this Work folder only when the user says to handle it now: write it as the next-numbered Task file, `status: open`, with its acceptance criteria and blockers, and it joins the frontier. If a Ticket was already filed for it, add its ID to the spec's `closes`.
 

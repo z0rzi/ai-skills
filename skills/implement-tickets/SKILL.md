@@ -1,7 +1,7 @@
 ---
 name: implement-tickets
 description: "Build several unrelated size S Tickets at once, each as /implement would build it alone: one subagent per Ticket, in its own worktree, on a branch named after its ID, deciding on its own. Each ends as a built Ticket awaiting the user's approval on its own."
-argument-hint: "T-<n> [T-<m> ...]"
+argument-hint: "T-<id> [T-<id> ...]"
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,7 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
 
 ## What was asked
 
-- **Ticket IDs** (`/implement-tickets T-45 T-62`): follow the [Steps](#steps).
+- **Ticket IDs** (`/implement-tickets T-45 ivi8`): follow the [Steps](#steps).
 - **No argument**: ask the user which Tickets to build, then follow the Steps.
 - **The user answers a held Ticket**: follow [step 5](#5-each-builders-return)'s held case, then verify that Ticket and report it again as in step 6.
 - **The user approves Tickets this skill reported** in this conversation: follow [Approval](#approval).
@@ -33,12 +33,14 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
 
 ### 1. The guard, per Ticket
 
-From the main checkout, before anything else, run `tickets guard T-<n>` for each Ticket given, once per ID (`tickets guard --help`: what it checks, its exit codes).
+From the main checkout, before anything else, run `tickets guard T-<id>` for each Ticket given, once per ID (`tickets guard --help`: what it checks, its exit codes).
 
-- **Exit 0, one line**: the Ticket passes.
-- **Exit 0, with the second line** `built, awaits your approval: <first>..<last> on <branch>`: a built Ticket, skipped. Its reason: both lines, and that `/implement T-<n>`, in a checkout of `<branch>`, takes it back to its build.
+- **Exit 0, with no `built` line**: the Ticket passes.
+- **Exit 0, with the line** `built, awaits your approval: <first>..<last> on <branch>`: a built Ticket, skipped. Its reason: its ID and title, that line, and that `/implement T-<id>`, in a checkout of `<branch>`, takes it back to its build.
 - **Exit 1**: skipped. Its reason: every line the guard printed, as printed.
 - **Exit 2**: skipped. Its reason: the guard's message. When the message says there is no project part, the repo has no Tracker: **refuse** the whole run, change no file, point the user to `/setup-ticket-tracker`, and stop.
+
+A line `warning: T-<id> names two Tickets: ...` about other Tickets stops nothing: it goes in the report.
 
 The guard's answer stands whatever the conversation says about a Ticket. With no Ticket passing, go to [step 6](#6-report-and-stop): the report holds the skipped Tickets.
 
@@ -55,16 +57,16 @@ Done when the base is recorded on a clean tree and the shape is known.
 
 ### 3. One worktree per Ticket
 
-For each Ticket that passed, from the main checkout, with the user's worktree script (`~/.claude/skills/worktree/SKILL.md`: how `worktree.sh` behaves). The example is `T-45`; each Ticket uses its own ID.
+For each Ticket that passed, from the main checkout, with the user's worktree script (`~/.claude/skills/worktree/SKILL.md`: how `worktree.sh` behaves). `T-<id>` is each Ticket's own ID in full, as the guard printed it: `T-ivi8` for a Ticket given as `ivi8`.
 
-1. **The name.** The branch is the Ticket's ID, `T-<n>`. Its path is the one `worktree.sh add` gives by default: beside the main worktree, named `<main worktree's folder name>-T-<n>`.
-2. **Nothing reused.** When `git show-ref --verify --quiet refs/heads/T-<n>` exits 0, when `worktree.sh` lists a worktree on `T-<n>`, or when the path exists, that Ticket is failed with what was found. The others carry on.
-3. **Make it.** `git branch T-<n> <base>`, then `worktree.sh add T-<n>`. The script would cut a missing branch from `master` or `main`: the branch made first is what puts the build on the base.
+1. **The name.** The branch is the Ticket's ID, `T-<id>`. Its path is the one `worktree.sh add` gives by default: beside the main worktree, named `<main worktree's folder name>-T-<id>`.
+2. **Nothing reused.** When `git show-ref --verify --quiet refs/heads/T-<id>` exits 0, when `worktree.sh` lists a worktree on `T-<id>`, or when the path exists, that Ticket is failed with what was found. The others carry on.
+3. **Make it.** `git branch T-<id> <base>`, then `worktree.sh add T-<id>`. The script would cut a missing branch from `master` or `main`: the branch made first is what puts the build on the base.
    When `add` fails, whether the path exists once it returns tells the two cases apart:
-   - the path does not exist: `add` failed before making the worktree. Delete the branch just made (`git branch -d T-<n>`), and the Ticket is failed with the script's message.
+   - the path does not exist: `add` failed before making the worktree. Delete the branch just made (`git branch -d T-<id>`), and the Ticket is failed with the script's message.
    - the path exists: a `[run]` command of the repo's `.worktree-config` failed. The worktree stays, and the Ticket is failed with the failing command.
-4. **Its `docs`.** With separate repos, a project that ignores its `docs/` leaves it out of the worktree. When `<path>/docs` does not exist, link it: `ln -s <main checkout>/docs <path>/docs`, and when `git -C <path> status --short` then lists `docs`, add the line `/docs` to the file `git -C <path> rev-parse --git-path info/exclude` prints. The `tickets` script, the End gates and a later `/implement T-<n>` in the worktree then find the project part.
-5. **Check.** `git -C <path> rev-parse HEAD` prints the base, `git -C <path> branch --show-current` prints `T-<n>`, and `<path>/docs/agents/ticket-tracker.md` exists.
+4. **Its `docs`.** With separate repos, a project that ignores its `docs/` leaves it out of the worktree. When `<path>/docs` does not exist, link it: `ln -s <main checkout>/docs <path>/docs`, and when `git -C <path> status --short` then lists `docs`, add the line `/docs` to the file `git -C <path> rev-parse --git-path info/exclude` prints. The `tickets` script, the End gates and a later `/implement T-<id>` in the worktree then find the project part.
+5. **Check.** `git -C <path> rev-parse HEAD` prints the base, `git -C <path> branch --show-current` prints `T-<id>`, and `<path>/docs/agents/ticket-tracker.md` exists.
 
 Done when every Ticket that passed has its worktree, on its branch, at the base, with its `docs`, or is failed with its reason.
 
@@ -92,16 +94,16 @@ Take each builder as it comes back, while the others run. It comes back with one
 
 **Verify**, yourself, in the Ticket's worktree, without taking the report on trust:
 
-- its commits are on its branch (`git -C <worktree> log --oneline <base>..T-<n>`), and on its branch alone: `git branch --contains <first commit>` lists `T-<n>` and no other branch;
+- its commits are on its branch (`git -C <worktree> log --oneline <base>..T-<id>`), and on its branch alone: `git branch --contains <first commit>` lists `T-<id>` and no other branch;
 - `git -C <worktree> status` shows a clean tree, the links the worktree script and step 3 made aside;
 - every acceptance criterion of the Ticket's `## Brief` is met by something you can point to: a test (run it), a command's output, a file;
-- the approval line is right. With separate repos, write the built Ticket first, as `/implement`'s Build, step 8, says, with the values the builder reported and `T-<n>` as `<branch>`, and commit it as a Worklist write. Then `tickets guard T-<n>`, run in the worktree, exits 0 with the second line `built, awaits your approval: <first>..<last> on T-<n>`: `<first>` the first line of `git -C <worktree> rev-list --reverse <base>..T-<n>`, `<last>` the build's last commit of work.
+- the approval line is right. With separate repos, write the built Ticket first, as `/implement`'s Build, step 8, says, with the values the builder reported and `T-<id>` as `<branch>`, and commit it as a Worklist write. Then `tickets guard T-<id>`, run in the worktree, exits 0 with the line `built, awaits your approval: <first>..<last> on T-<id>`: `<first>` the first line of `git -C <worktree> rev-list --reverse <base>..T-<id>`, `<last>` the build's last commit of work.
 
 On a miss, send the same builder back with the specific gap. After two such rounds the Ticket is failed, with why.
 
 Once it passes, the Ticket is built: run `tickets audit <base>` in its worktree and keep what it prints for the report.
 
-**Bugs.** Each bug a builder reported is filed by you, in the main checkout: `tickets new --area <area> --category bug --origin agent "<title>"`, the Area the builder named; in the file it printed, `from: T-<n>` in the frontmatter and what was seen with how to reproduce it; then the Ticket and the counter committed by the commit rule. One bug at a time, each committed before the next `tickets new`, so no two take the same number.
+**Bugs.** Each bug a builder reported is filed by you, in the main checkout: `tickets new --area <area> --category bug --origin agent "<title>"`, the Area the builder named; in the file it printed, `from: T-<id>` in the frontmatter and what was seen with how to reproduce it; then the Ticket's file alone, committed by the commit rule. One bug at a time, each committed before the next `tickets new`.
 
 Done when every Ticket has its outcome and no builder is still running, save those of held Tickets.
 
@@ -119,8 +121,8 @@ One report, in this order:
 3. For each built Ticket, under its ID and title, what `/implement`'s Build, step 9, reports: its commits and its branch; each acceptance criterion with what shows it is met; each End gate and its result, the `**User:**` criteria as that step leaves them; what `tickets audit <base>` printed in its worktree, as printed, or that it printed nothing; what the user should look at or try.
 4. Each Ticket filed for a bug, with its ID and title.
 5. Each decision the run took: the Ticket, the answer, why, and how to undo it.
-6. Anything you could not verify, named as unverified.
-7. What stays the user's: each approval, Ticket by Ticket (in this conversation, a message naming the Tickets approved; in a later session, `/implement T-<n>` in that Ticket's worktree); merging and pushing each branch; removing each worktree, `/cleanup` once its branch is merged. With one repo, each built Ticket reads `needs-human` on its own branch and `ready-to-implement` on the start branch until its branch is merged.
+6. Anything you could not verify, named as unverified, and each `warning:` line the guard printed, once.
+7. What stays the user's: each approval, Ticket by Ticket (in this conversation, a message naming the Tickets approved; in a later session, `/implement T-<id>` in that Ticket's worktree); merging and pushing each branch; removing each worktree, `/cleanup` once its branch is merged. With one repo, each built Ticket reads `needs-human` on its own branch and `ready-to-implement` on the start branch until its branch is merged.
 
 The turn ends here. A Close-out waits for the user's next message.
 
@@ -130,7 +132,7 @@ The turn ends here. A Close-out waits for the user's next message.
 
 For each built Ticket it approves, run `/implement`'s Close-out, steps 1 to 4, in that Ticket's worktree: every command as `cd <worktree> && ...` or `git -C <worktree> ...`, the squash from `<first>^` of its approval line. The other Tickets stay as they are.
 
-A later session reaches the same Close-out through `/implement T-<n>` in that Ticket's worktree.
+A later session reaches the same Close-out through `/implement T-<id>` in that Ticket's worktree.
 
 ## Not approved
 

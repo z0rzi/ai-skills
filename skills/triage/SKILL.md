@@ -1,7 +1,7 @@
 ---
 name: triage
 description: "Triage one Ticket to the Tracker standard: check its claim against the code, investigate when nobody understands it, set its label, size and priority, and write the section its label requires."
-argument-hint: "[T-<n>]"
+argument-hint: "[T-<id>]"
 disable-model-invocation: true
 ---
 
@@ -23,7 +23,7 @@ committed.
 
 ## What was asked
 
-- **A Ticket ID** (`/triage T-14`): a **built Ticket** goes back to the user as
+- **A Ticket ID** (`/triage T-14`, `/triage ivi8`): a **built Ticket** goes back to the user as
   `STANDARD.md` says under "Label". When its label is `needs-investigation`, follow
   [Investigation](#investigation). Otherwise follow [Triage a Ticket](#triage-a-ticket).
 - **Nothing**: run `tickets table`, show the rows labelled `needs-triage` and
@@ -138,7 +138,7 @@ An L Ticket is not yet one coherent piece of work, so it cannot be ready. Two wa
   to its title; each other piece is filed with `tickets new` in the Area where its fix
   lands, with the original's category and origin, and names the original in `from`. Put
   the order between them in `blocked_by`. Check and commit the rewritten Ticket and the new
-  pieces together, with the counter. Then triage each piece.
+  pieces together. Then triage each piece.
 - **Send it to grilling**, when the pieces cannot be named yet: `needs-grilling`, size L
   kept, and `## Open decisions` listing what must be settled before it can be cut.
 

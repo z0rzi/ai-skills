@@ -1,7 +1,7 @@
 ---
 name: what-now
 description: "Say where things stand and the one skill to run next: the whole Worklist, the Tickets given, or what this conversation leads to."
-argument-hint: "[T-<n> ...]"
+argument-hint: "[T-<id> ...]"
 ---
 
 # What now
@@ -22,7 +22,7 @@ the ranking of the `Next:` line that ends it.
 
 ## What was asked
 
-- **Ticket IDs** (`/what-now T-14 T-22`): follow [Tickets](#tickets).
+- **Ticket IDs** (`/what-now T-14 ivi8`): follow [Tickets](#tickets).
 - **No argument, in an empty conversation** (`/what-now` is its first message): follow
   [The Worklist](#the-worklist).
 - **No argument otherwise**: follow [The conversation](#the-conversation).
@@ -54,7 +54,7 @@ Each use ends the same way, on [the last line](#the-last-line).
 
    The ruling is the user's, and this reply only asks for it. When a later message gives a
    ruling, answer with the command that records it as that reply's last line:
-   `/triage T-<n>` with the label or priority they chose.
+   `/triage T-<id>` with the label or priority they chose.
 
 Done when every row of Work folders, every line of Unfinished work and every line of Warnings
 has been told to the user, and the reply ends on the last line.
@@ -62,8 +62,10 @@ has been told to the user, and the reply ends on the last line.
 ## Tickets
 
 1. Run `tickets table <IDs>`, only to check the IDs: the scan may rewrite these rows. On
-   exit 2 for an ID it does not know, tell the user, drop that ID and run it again; with no
-   ID left, or no Tracker, follow [The Worklist](#the-worklist).
+   exit 2, its message names the ID it stopped on: one no Ticket has, one that two Tickets
+   share, or one typed without its `T-` that fits two Tickets (`tivi8`). Pass the message on,
+   since it says what the user has to do, drop that ID and run it again; with no ID left, or
+   no Tracker, follow [The Worklist](#the-worklist).
 2. Call the Skill tool with `scan-tickets`, once per Ticket, the ID as its argument. It
    reads the Worklist, puts the overlaps to the user and records their rulings in the files:
    the scan is its work from start to end, and its overlaps open your reply.
@@ -116,7 +118,7 @@ brainstorm is the user's to end, and its wrap-up can be cut into Tickets at any 
 each Still open point keeping its mark for the Ticket's next session: the last line is
 `/to-ticket` (`/grill` in a repo with no Tracker), with carrying on named above it as an
 option. Work from
-a Ticket passes its ID on: `/brainstorm T-<n>`. With no skill to name: `/what-now`, for the
+a Ticket passes its ID on: `/brainstorm T-<id>`. With no skill to name: `/what-now`, for the
 Worklist in a new conversation. A running phase stays open: the user's next message
 continues it, so a last line naming it says to carry on.
 

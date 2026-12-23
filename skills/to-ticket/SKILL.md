@@ -30,7 +30,7 @@ for the user's word ([A brainstorm's wrap-up](#a-brainstorms-wrap-up)).
 
 `/to-ticket` after a brainstorm's wrap-up (Landed, Dropped, Still open) cuts the
 brainstorm into Tickets, one per subject, so that each is grilled on its own with
-`/grill T-<n>`. A wide brainstorm touches several parts of a project; the cut keeps each
+`/grill T-<id>`. A wide brainstorm touches several parts of a project; the cut keeps each
 grilling to one.
 
 1. **The cut**, in place of the plain list of [The subjects](#the-subjects). Propose the
@@ -63,11 +63,11 @@ grilling to one.
    Done when each point the cut placed is in its subject's Ticket, each Still open point
    with its mark, or in the existing Ticket the scan ruled the same.
 
-A brainstorm started from a Ticket (`/brainstorm T-<n>`) is cut the same way, and T-<n>
-takes the subject closest to its title. T-<n> is rewritten first, by
+A brainstorm started from a Ticket (`/brainstorm T-<id>`) is cut the same way, and T-<id>
+takes the subject closest to its title. T-<id> is rewritten first, by
 [`brainstorm`'s Parking into the Ticket](../brainstorm/SKILL.md#parking-into-the-ticket),
-then the other subjects go through steps 2 and 3. A subject T-<n> hangs on enters
-T-<n>'s `blocked_by` once it has its ID, at its step 6. When the cut finds T-<n>'s subject
+then the other subjects go through steps 2 and 3. A subject T-<id> hangs on enters
+T-<id>'s `blocked_by` once it has its ID, at its step 6. When the cut finds T-<id>'s subject
 alone, nothing else is written or filed.
 
 ## Items for several repos
@@ -144,8 +144,8 @@ with no Tracker is listed.
    its last section when it has one; a fold into work under way puts this ID in that
    Work folder's `closes`. Done when each such ruling is in its file.
 
-7. **Commit** the Ticket with `tickets/.next-id`, a brainstorm's wrap-up file it wrote,
-   and any other file step 6 wrote, by `STANDARD.md`, "The commit rule": one commit per
+7. **Commit** the Ticket's file alone, or with the brainstorm's wrap-up file it wrote and
+   any other file step 6 wrote, by `STANDARD.md`, "The commit rule": one commit per
    Ticket. Done when no line of `tickets check` names a file you wrote and the Ticket is
    committed.
 

@@ -9,7 +9,9 @@ import csv
 import datetime
 import functools
 import json
+import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -24,7 +26,6 @@ DOCS = "docs"
 PROJECT_PART = "docs/agents/ticket-tracker.md"
 PROJECT_PART_IN_DOCS = "agents/ticket-tracker.md"
 TRACKER = "docs/tickets"
-COUNTER = "docs/tickets/.next-id"
 WORK = "docs/work"
 ARCHIVE = "docs/specs-archives"
 BRAINSTORMS = "docs/brainstorms"
@@ -176,6 +177,107 @@ def as_list(value):
     if value == "":
         return []
     return value if isinstance(value, list) else None
+
+
+# Ticket IDs: `T-` then the key, a number or a word (one to four letters, then 1 to 99). A key is
+# held as text, a number without leading zeros, so two keys name one Ticket when they are equal.
+
+KEY = r"([0-9]+|[a-z]{1,4}[1-9][0-9]?)"
+
+
+def matched_key(match):
+    """The key a pattern holding `KEY` caught, None when it did not match."""
+    if match is None:
+        return None
+    key = match.group(1)
+    return str(int(key)) if key.isdigit() else key
+
+
+def ticket_key(text):
+    """The key of a Ticket ID as files write it, like T-3 or T-ivi8, or None."""
+    return matched_key(re.fullmatch(f"T-{KEY}", text))
+
+
+def typed_keys(text):
+    """The keys an ID typed in a command may mean: any case, the `T` and its hyphen optional.
+
+    With no hyphen, a leading `t` is the word's own first letter or the prefix: `tolu52` may
+    mean T-tolu52 or T-olu52, and only the Tickets of the Tracker tell which.
+    """
+    matches = (re.fullmatch(prefix + KEY, text.lower()) for prefix in ("t-", "", "t"))
+    return [matched_key(match) for match in matches if match]
+
+
+def file_key(path):
+    """The key in the name of a Ticket's file, None when it is not named as one."""
+    return matched_key(re.fullmatch(rf"T-{KEY}-.+\.md", path.name))
+
+
+def key_order(key):
+    """Sorts keys: numbers first, in their order, then words alphabetically."""
+    return (0, int(key), "") if key.isdigit() else (1, 0, key)
+
+
+def ticket_keys(value):
+    """The keys of the Tickets in a list field, skipping whatever is not an ID."""
+    keys = (ticket_key(item) for item in as_list(value) or [])
+    return [key for key in keys if key is not None]
+
+
+def ticket_ids(keys):
+    """The keys as Ticket IDs on one line, like `T-3 T-ivi8`."""
+    return " ".join(f"T-{key}" for key in keys)
+
+
+# The draw of a new key: a word of one of the owner's shapes, then a number. Its rules bind new
+# keys alone: `KEY` knows nothing of them, so they may change and leave the old keys valid.
+
+# The environment variable that seeds the draw, for the tests.
+SEED = "TICKETS_SEED"
+VOWELS = "aeiou"
+# Every other letter but `q`, `w`, `y`, `h` and `x`.
+CONSONANTS = "bcdfgjklmnprstvz"
+# The letters each place of a shape takes: V a vowel, C a consonant, H a consonant or an `h`.
+# `=` repeats the letter before it.
+LETTERS = {"V": VOWELS, "C": CONSONANTS, "H": "h" + CONSONANTS}
+# `ota`, `otta`, `bal`, `baal`, `helo`, `epic`.
+SHAPES = ("VCV", "VC=V", "CVC", "CV=C", "HVCV", "VCVC")
+# Words no Ticket is named, French or English, some spelled as they sound: sex, bodily waste,
+# insults, slurs, and names of groups of people, which read as one here.
+RUDE_WORDS = frozenset(
+    """
+    abbo abo acab anal ane anu anus arab bete bez bico bit bite boob bum cac caca coc cocu
+    cok con coon cooz cucu cuk cul cum cuni dago dic dik dike ejac faf fag fago fak fap fok
+    fook fool fuc fuk fuka fuke fuko fuku futa fuuk git gode gook hebe homo hore jap jiz
+    jute kak kaka ken kike kok kon kook kul kum lez lezo loli lolo lope lube maso mofo naze
+    nazi neg nega nego nene nig niga nige nik nike nip nude paki peda pede pedo peed peen
+    pees pet pete pine pipe pipi pis poof poon poop poos poot popo pube pud puke pus pusi
+    puta pute puti puto rape rut sado salo sida sod sodo sot suca suce suk tebe tebi tepu
+    tit vag vagi vit vomi zeb zebi zizi zob zobi zozo
+    """.split()
+)
+
+
+# How many words each shape gives.
+SHAPE_SIZES = [math.prod(len(LETTERS[at]) for at in shape if at != "=") for shape in SHAPES]
+
+
+def draw_word(generator):
+    """A word of one of the shapes, each as likely as any other, and never a rude one.
+
+    The shape is drawn weighed by its count of words, then its letters; a rude word is drawn again.
+    """
+    while True:
+        word = ""
+        for place in generator.choices(SHAPES, weights=SHAPE_SIZES)[0]:
+            word += word[-1] if place == "=" else generator.choice(LETTERS[place])
+        if word not in RUDE_WORDS:
+            return word
+
+
+def draw_key(generator):
+    """A new word key like `ivi8`, from a `random.Random` or one with its methods."""
+    return f"{draw_word(generator)}{generator.randint(1, 99)}"
 
 
 # The project, and the two git repos it may be spread over.
@@ -359,19 +461,21 @@ def slugify(title):
     return slug
 
 
-def load_counter(project):
-    """Returns (the next Ticket number, None), or (None, what is wrong with the counter file)."""
-    path = project.at(COUNTER)
-    if not path.is_file():
-        return None, "the counter is missing"
-    try:
-        text = read_text(path).strip()
-    except Unreadable as error:
-        return None, str(error)
-    number = whole_number(text)
-    if not number:
-        return None, f"must hold the next Ticket number, found: {text!r}"
-    return number, None
+def ticket_text(key, title, category, origin):
+    """A Ticket as it is filed: its body is left to fill in."""
+    priority = " later" if category == "idea" else ""
+    return (
+        "---\n"
+        f"category: {category}\n"
+        "size:\n"
+        "triage: needs-triage\n"
+        f"priority:{priority}\n"
+        f"origin: {origin}\n"
+        f"filed: {datetime.date.today().isoformat()}\n"
+        "blocked_by: []\n"
+        "---\n"
+        f"# T-{key}: {title}\n"
+    )
 
 
 def command_new(project, args):
@@ -385,29 +489,23 @@ def command_new(project, args):
     slug = slugify(title)
     if not slug:
         raise Stop("the title needs at least one letter or digit")
-    number, problem = load_counter(project)
-    if problem:
-        raise Stop(f"{COUNTER}: {problem}; run /setup-ticket-tracker first")
-    path = project.at(TRACKER) / args.area / f"T-{number}-{slug}.md"
-    priority = " later" if args.category == "idea" else ""
-    text = (
-        "---\n"
-        f"category: {args.category}\n"
-        "size:\n"
-        "triage: needs-triage\n"
-        f"priority:{priority}\n"
-        f"origin: {args.origin}\n"
-        f"filed: {datetime.date.today().isoformat()}\n"
-        "blocked_by: []\n"
-        "---\n"
-        f"# T-{number}: {title}\n"
-    )
-    # The counter moves first: a failure after it wastes an ID, which is better than reusing one.
-    project.at(COUNTER).write_text(f"{number + 1}\n", encoding="utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    print(project.relative(path))
-    return 0
+    seed = os.environ.get(SEED)
+    generator = random.Random(seed) if seed else random.SystemRandom()
+    taken = {ticket.key for ticket in load_tickets(project)}
+    area = project.at(TRACKER) / args.area
+    area.mkdir(parents=True, exist_ok=True)
+    while True:
+        key = draw_key(generator)
+        if key in taken:
+            continue
+        path = area / f"T-{key}-{slug}.md"
+        try:
+            with path.open("x", encoding="utf-8") as file:
+                file.write(ticket_text(key, title, args.category, args.origin))
+        except FileExistsError:
+            continue
+        print(project.relative(path))
+        return 0
 
 
 # check
@@ -481,20 +579,20 @@ def check_title(body, start):
         yield f"the body must start with the title `{start}...`"
 
 
-def check_ticket_ids(name, value, open_numbers):
+def check_ticket_ids(name, value, open_keys):
     """Yields what is wrong in a field that lists open Tickets (`blocked_by`, `closes`).
 
-    With no `open_numbers`, only the form of the IDs is checked.
+    With no `open_keys`, only the form of the IDs is checked.
     """
     items = as_list(value)
     if items is None:
         yield f"`{name}` must be a list of Ticket IDs, like [T-3, T-8]"
         return
     for item in items:
-        match = re.fullmatch(r"T-([0-9]+)", item)
-        if not match:
-            yield f"`{name}` names `{item}`, which is not a Ticket ID like T-3"
-        elif open_numbers is not None and int(match.group(1)) not in open_numbers:
+        key = ticket_key(item)
+        if key is None:
+            yield f"`{name}` names `{item}`, which is not a Ticket ID like T-3 or T-ivi8"
+        elif open_keys is not None and key not in open_keys:
             yield f"`{name}` names {item}, which is not an open Ticket"
 
 
@@ -525,9 +623,9 @@ def one_value(fields, name):
 
 
 class Ticket:
-    def __init__(self, path, number):
+    def __init__(self, path, key):
         self.path = path
-        self.number = number
+        self.key = key  # its ID without the `T-`
         self.unreadable = None
         try:
             self.fields, self.body = read_markdown(path)
@@ -542,15 +640,15 @@ class Ticket:
     def text(self, name):
         return one_value(self.fields, name)
 
-    def open_blockers(self, open_numbers):
-        """The numbers in `blocked_by` that are open Tickets."""
-        numbers = ticket_numbers(self.fields.get("blocked_by", ""))
-        return [number for number in numbers if number in open_numbers]
+    def open_blockers(self, open_keys):
+        """The keys in `blocked_by` that are open Tickets."""
+        keys = ticket_keys(self.fields.get("blocked_by", ""))
+        return [key for key in keys if key in open_keys]
 
     @property
     def title(self):
         first = next((line for line in self.body if line.strip()), "")
-        match = re.match(rf"# T-{self.number}:\s*(\S.*)", first)
+        match = re.match(rf"# T-{self.key}:\s*(\S.*)", first)
         return match.group(1).strip() if match else self.path.stem
 
     def label_section(self, label):
@@ -582,7 +680,7 @@ class Ticket:
         return any(MORE_BRAINSTORMING_LINE.search(line) for line in lines)
 
 
-def check_ticket(ticket, open_numbers):
+def check_ticket(ticket, open_keys):
     """Yields what breaks the standard in one Ticket."""
     if ticket.unreadable:
         yield ticket.unreadable
@@ -605,20 +703,16 @@ def check_ticket(ticket, open_numbers):
     if isinstance(fields.get("filed"), str) and fields["filed"] and not is_date(fields["filed"]):
         yield f"`filed` is `{fields['filed']}`, expected a date like 2026-11-02"
 
-    yield from check_ticket_ids("blocked_by", fields.get("blocked_by", ""), open_numbers)
-    yield from check_title(ticket.body, f"# T-{ticket.number}: ")
+    yield from check_ticket_ids("blocked_by", fields.get("blocked_by", ""), open_keys)
+    yield from check_title(ticket.body, f"# T-{ticket.key}: ")
 
     yield from check_label(fields.get("triage"), fields.get("size"), ticket.body)
 
 
 def check_tracker(project):
-    """Returns (violations as (path, message), numbers of the open Tickets)."""
+    """Returns (violations as (path, message), keys of the open Tickets)."""
     violations = []
     tracker = project.at(TRACKER)
-
-    counter, problem = load_counter(project)
-    if problem:
-        violations.append((COUNTER, problem))
 
     tickets = []
     entries = sorted(tracker.iterdir()) if tracker.is_dir() else []
@@ -635,29 +729,25 @@ def check_tracker(project):
                 (project.relative(entry), f"this Area is not listed in {PROJECT_PART}")
             )
         for path in files:
-            match = re.fullmatch(r"T-([0-9]+)-.+\.md", path.name)
+            key = file_key(path)
             if path.parent != entry:
                 violations.append(
                     (project.relative(path), "a Ticket must sit directly in its Area folder")
                 )
-            elif match:
-                tickets.append(Ticket(path, int(match.group(1))))
+            elif key is not None:
+                tickets.append(Ticket(path, key))
             else:
-                violations.append((project.relative(path), "not named T-<n>-<slug>.md"))
+                violations.append((project.relative(path), "not named T-<id>-<slug>.md"))
 
-    open_numbers = {ticket.number for ticket in tickets if ticket.is_open}
+    open_keys = {ticket.key for ticket in tickets if ticket.is_open}
     first_holder = {}
     for ticket in tickets:
         path = project.relative(ticket.path)
-        holder = first_holder.setdefault(ticket.number, path)
+        holder = first_holder.setdefault(ticket.key, path)
         if holder != path:
-            violations.append((path, f"T-{ticket.number} is also {holder}"))
-        if counter is not None and ticket.number >= counter:
-            violations.append(
-                (path, f"T-{ticket.number} is not below the counter ({COUNTER} holds {counter})")
-            )
-        violations.extend((path, message) for message in check_ticket(ticket, open_numbers))
-    return violations, open_numbers
+            violations.append((path, f"T-{ticket.key} is also {holder}"))
+        violations.extend((path, message) for message in check_ticket(ticket, open_keys))
+    return violations, open_keys
 
 
 def check_task(path, number, tasks):
@@ -695,7 +785,7 @@ def check_task(path, number, tasks):
             )
 
 
-def check_spec(path, open_numbers):
+def check_spec(path, open_keys):
     try:
         fields, _ = read_markdown(path)
     except Unreadable as error:
@@ -706,10 +796,10 @@ def check_spec(path, open_numbers):
         yield "`date` is empty"
     elif not isinstance(date, str) or not is_date(date):
         yield f"`date` is `{date}`, expected a date like 2026-11-02"
-    yield from check_ticket_ids("closes", fields.get("closes", ""), open_numbers)
+    yield from check_ticket_ids("closes", fields.get("closes", ""), open_keys)
 
 
-def check_work(project, open_numbers):
+def check_work(project, open_keys):
     violations = []
     work = project.at(WORK)
     folders = sorted(path for path in work.iterdir() if path.is_dir()) if work.is_dir() else []
@@ -738,7 +828,7 @@ def check_work(project, open_numbers):
         spec = folder / "spec.md"
         if spec.is_file():
             path = project.relative(spec)
-            violations.extend((path, message) for message in check_spec(spec, open_numbers))
+            violations.extend((path, message) for message in check_spec(spec, open_keys))
         elif tasks:
             message = "a Work folder with Tasks needs a spec.md"
             violations.append((project.relative(folder), message))
@@ -751,9 +841,9 @@ def check_work(project, open_numbers):
 def violations_of(project):
     """Every violation of the standard in the Worklist, as sorted `<path>: <what is wrong>` lines."""
     violations = [(PROJECT_PART, problem) for problem in project.problems]
-    tracker_violations, open_numbers = check_tracker(project)
+    tracker_violations, open_keys = check_tracker(project)
     violations += tracker_violations
-    violations += check_work(project, open_numbers)
+    violations += check_work(project, open_keys)
     ordered = sorted(violations, key=lambda violation: violation[0])
     return [f"{path}: {message}" for path, message in ordered]
 
@@ -768,23 +858,6 @@ def command_check(project, args):
 # The Worklist, as `table` and `close` read it. `check` does its own stricter walk.
 
 
-def ticket_number(text):
-    """The number of a Ticket ID like T-3, or None."""
-    match = re.fullmatch(r"T-([0-9]+)", text)
-    return int(match.group(1)) if match else None
-
-
-def ticket_numbers(value):
-    """The Ticket numbers in a list field, skipping whatever is not an ID."""
-    numbers = (ticket_number(item) for item in as_list(value) or [])
-    return [number for number in numbers if number is not None]
-
-
-def ticket_ids(numbers):
-    """The numbers as Ticket IDs on one line, like `T-3 T-8`."""
-    return " ".join(f"T-{number}" for number in numbers)
-
-
 def load_tickets(project):
     """Every Ticket filed directly in a folder of the Tracker."""
     tracker = project.at(TRACKER)
@@ -793,10 +866,59 @@ def load_tickets(project):
         if not area.is_dir() or area.name.startswith("."):
             continue
         for path in sorted(area.glob("T-*.md")):
-            match = re.fullmatch(r"T-([0-9]+)-.+\.md", path.name)
-            if match and path.is_file():
-                tickets.append(Ticket(path, int(match.group(1))))
+            key = file_key(path)
+            if key is not None and path.is_file():
+                tickets.append(Ticket(path, key))
     return tickets
+
+
+def shared_ids(tickets):
+    """The Tickets of each ID that several files carry, by key, in the order of the keys."""
+    holders = {}
+    for ticket in tickets:
+        holders.setdefault(ticket.key, []).append(ticket)
+    return {key: holders[key] for key in sorted(holders, key=key_order) if len(holders[key]) > 1}
+
+
+def names_several(project, key, holders):
+    """Says that one ID names several Tickets, and which files they are."""
+    count = "two" if len(holders) == 2 else len(holders)
+    paths = ", ".join(project.relative(ticket.path) for ticket in holders)
+    return f"T-{key} names {count} Tickets: {paths}"
+
+
+def warn_shared_ids(project, tickets):
+    """One line per shared ID, before anything else the command prints, on stderr included."""
+    for key, holders in shared_ids(tickets).items():
+        print(f"warning: {names_several(project, key, holders)}", flush=True)
+
+
+def refuse_shared_id(project, tickets, key):
+    """Stops when several Tickets have that ID: nothing says which one is meant."""
+    holders = shared_ids(tickets).get(key)
+    if holders:
+        raise Stop(
+            f"{names_several(project, key, holders)}: rename one by hand "
+            "(file name, title, mentions), then run again"
+        )
+
+
+def named_keys(given, tickets):
+    """The keys an ID typed in a command may mean, those of the Tickets there are."""
+    existing = {ticket.key for ticket in tickets}
+    return [key for key in typed_keys(given) if key in existing]
+
+
+def named_ticket(project, tickets, given):
+    """The one Ticket that an ID typed in a command names."""
+    named = named_keys(given, tickets)
+    if not named:
+        raise Stop(f"no Ticket {given} in the Tracker")
+    if len(named) > 1:
+        ids = " or ".join(f"T-{key}" for key in named)
+        raise Stop(f"{given} may be {ids}: write the one you mean with its `T-`")
+    refuse_shared_id(project, tickets, named[0])
+    return next(ticket for ticket in tickets if ticket.key == named[0])
 
 
 class Task(NamedTuple):
@@ -841,7 +963,7 @@ class WorkFolder:
 
     @property
     def closes(self):
-        return ticket_numbers(self.fields.get("closes", ""))
+        return ticket_keys(self.fields.get("closes", ""))
 
     def count(self, status):
         return sum(1 for task in self.tasks if task.status == status)
@@ -902,7 +1024,7 @@ def ticket_step(ticket):
     else:
         by_size = TICKET_STEPS.get(ticket.text("triage"), {})
     found = by_size.get(ticket.text("size")) or by_size.get("") or TicketStep(OFF_LADDER, None)
-    name = f"T-{ticket.number}"
+    name = f"T-{ticket.key}"
     return TicketStep(found.cell.format(id=name), found.skill and found.skill.format(id=name))
 
 
@@ -1117,21 +1239,24 @@ class Worklist:
         self.tickets = load_tickets(project)
         self.folders = load_work(project)
         self.open_tickets = self.ordered(ticket for ticket in self.tickets if ticket.is_open)
-        self.open_numbers = {ticket.number for ticket in self.open_tickets}
+        self.open_keys = {ticket.key for ticket in self.open_tickets}
         self.stale = stale_paths(project)
         self.in_progress = {}
         for folder in self.folders:
-            for number in folder.closes:
-                self.in_progress.setdefault(number, []).append(folder)
+            for key in folder.closes:
+                self.in_progress.setdefault(key, []).append(folder)
 
     @staticmethod
     def ordered(tickets):
-        """The Tickets in the table's order: `now` first, then by number."""
+        """The Tickets in the table's order: `now` first, then the oldest `filed`, then by key.
+        One with no valid date, which `check` reports, comes after the dated ones."""
 
         def order(ticket):
             priority = ticket.text("priority")
             rank = PRIORITIES.index(priority) if priority in PRIORITIES else len(PRIORITIES)
-            return rank, ticket.number
+            filed = ticket.text("filed")
+            date = (0, filed) if is_date(filed) else (1, "")
+            return rank, date, key_order(ticket.key)
 
         return sorted(tickets, key=order)
 
@@ -1140,11 +1265,11 @@ class Worklist:
         return sum(1 for ticket in self.open_tickets if ticket.text("triage") == "needs-triage")
 
     def blockers(self, ticket):
-        return ticket.open_blockers(self.open_numbers)
+        return ticket.open_blockers(self.open_keys)
 
     def holders(self, ticket):
         """The Work folders whose spec names the Ticket in `closes`."""
-        return self.in_progress.get(ticket.number, [])
+        return self.in_progress.get(ticket.key, [])
 
     def is_stale(self, ticket):
         return ticket.is_open and self.project.relative(ticket.path) in self.stale
@@ -1199,7 +1324,7 @@ def folder_step(folder):
 
 def own_step(ticket):
     """The step of a Ticket with no flag whose next step is a skill, or None."""
-    name = f"T-{ticket.number}"
+    name = f"T-{ticket.key}"
     label, size = ticket.text("triage"), ticket.text("size")
     command = ticket_step(ticket).skill
     if not command:
@@ -1218,7 +1343,7 @@ def own_step(ticket):
 
 
 def off_ladder_step(ticket):
-    name = f"T-{ticket.number}"
+    name = f"T-{ticket.key}"
     reason = f"{name} is off the ladder, `tickets check` says what is wrong with it"
     return Step(f"/triage {name}", reason)
 
@@ -1272,7 +1397,7 @@ def worklist_step(worklist):
 def lead_of(worklist, ticket, seen=()):
     """Where one Ticket leads: a blocked one through its first open blocker, one in progress
     through its Work folder."""
-    name = f"T-{ticket.number}"
+    name = f"T-{ticket.key}"
     if not ticket.is_open:
         return Lead(None, 0, f"{name} is rejected")
     if ticket_next(ticket) == OFF_LADDER:
@@ -1282,10 +1407,10 @@ def lead_of(worklist, ticket, seen=()):
     blockers = worklist.blockers(ticket)
     if blockers:
         blocker = f"T-{blockers[0]}"
-        if blockers[0] in seen or blockers[0] == ticket.number:
+        if blockers[0] in seen or blockers[0] == ticket.key:
             return Lead(None, 0, f"{name} is blocked by {blocker}, in a loop")
-        first = next(other for other in worklist.open_tickets if other.number == blockers[0])
-        lead = lead_of(worklist, first, (*seen, ticket.number))
+        first = next(other for other in worklist.open_tickets if other.key == blockers[0])
+        lead = lead_of(worklist, first, (*seen, ticket.key))
         if lead.step is None:
             return Lead(None, 0, f"{name} is blocked by {blocker}: {lead.why}")
         reason = f"{name} is blocked by {blocker}: {lead.step.reason}"
@@ -1310,7 +1435,7 @@ def lead_of(worklist, ticket, seen=()):
 def given_step(worklist, given):
     """The one step for the Tickets given, in the table's order, against the whole Worklist."""
     if worklist.untriaged:
-        waiting = [ticket.number for ticket in given if ticket.is_open]
+        waiting = [ticket.key for ticket in given if ticket.is_open]
         verb = "waits" if len(waiting) == 1 else "wait"
         behind = f", {ticket_ids(waiting)} {verb} behind it" if waiting else ""
         return Step("/quiz-triage", stale_tracker(worklist.untriaged) + behind)
@@ -1331,15 +1456,11 @@ def command_table(project, args):
     worklist = Worklist(project)
     tickets, folders = worklist.tickets, worklist.folders
     open_tickets = worklist.open_tickets
+    warn_shared_ids(project, tickets)
 
     if args.ids:
-        wanted = []
-        for item in args.ids:
-            number = ticket_number(item)
-            if number not in {ticket.number for ticket in tickets}:
-                raise Stop(f"no Ticket {item} in the Tracker")
-            wanted.append(number)
-        shown = worklist.ordered(ticket for ticket in tickets if ticket.number in wanted)
+        wanted = [named_ticket(project, tickets, given) for given in args.ids]
+        shown = worklist.ordered(ticket for ticket in tickets if ticket in wanted)
     else:
         shown = open_tickets
 
@@ -1347,7 +1468,7 @@ def command_table(project, args):
     for ticket in shown:
         cells = [ticket.text(name) for name in ("triage", "size", "priority")]
         flags = ", ".join(worklist.flags(ticket))
-        rows.append([f"T-{ticket.number}", ticket.title, *cells, flags, ticket_next(ticket)])
+        rows.append([f"T-{ticket.key}", ticket.title, *cells, flags, ticket_next(ticket)])
     header = ["ID", "Title", "Label", "Size", "Priority", "Flags", "Next"]
     if args.ids:
         print_rows(header, rows)
@@ -1406,13 +1527,13 @@ def command_table(project, args):
 
 
 def drop_from_list(path, name, gone):
-    """Takes Ticket numbers out of a list field of a file's frontmatter.
+    """Takes the Tickets of the keys `gone` out of a list field of a file's frontmatter.
 
     Returns the IDs it removed, as they were written.
     """
 
     def is_gone(item):
-        return ticket_number(item) in gone
+        return ticket_key(item) in gone
 
     try:
         with open(path, encoding="utf-8", newline="") as file:
@@ -1480,7 +1601,7 @@ def delete_tickets(project, doomed, tickets, folders):
     """Deletes Tickets, and takes their IDs out of the lists that named them as open Tickets."""
     for ticket in doomed:
         delete(project, ticket.path)
-    gone = {ticket.number for ticket in doomed}
+    gone = {ticket.key for ticket in doomed}
     if not gone:
         return
     remaining = [ticket.path for ticket in tickets if ticket not in doomed]
@@ -1492,31 +1613,20 @@ def delete_tickets(project, doomed, tickets, folders):
             print(f"removed {', '.join(removed)} from `{name}` in {project.relative(path)}")
 
 
-def find_ticket(project, tickets, number):
-    """The one Ticket carrying that number."""
-    found = [ticket for ticket in tickets if ticket.number == number]
-    if not found:
-        raise Stop(f"no Ticket T-{number} in the Tracker")
-    if len(found) > 1:
-        paths = ", ".join(project.relative(ticket.path) for ticket in found)
-        raise Stop(f"T-{number} is several files, give one of them a new ID first: {paths}")
-    return found[0]
-
-
-def close_ticket(project, number):
-    tickets = load_tickets(project)
+def close_ticket(project, tickets, given):
     folders = load_work(project)
-    doomed = [find_ticket(project, tickets, number)]
-    holders = [folder.slug for folder in folders if number in folder.closes]
+    ticket = named_ticket(project, tickets, given)
+    key = ticket.key
+    holders = [folder.slug for folder in folders if key in folder.closes]
     if holders:
         raise Refused(
-            f"T-{number} is closed by the Work folder {', '.join(holders)}: "
+            f"T-{key} is closed by the Work folder {', '.join(holders)}: "
             "run the Close-out on the Work folder"
         )
-    if not all(ticket.is_open for ticket in doomed):
-        raise Refused(f"T-{number} is rejected: a rejected Ticket stays in the Tracker")
-    refuse_uncommitted(project, [ticket.path for ticket in doomed])
-    delete_tickets(project, doomed, tickets, folders)
+    if not ticket.is_open:
+        raise Refused(f"T-{key} is rejected: a rejected Ticket stays in the Tracker")
+    refuse_uncommitted(project, [ticket.path])
+    delete_tickets(project, [ticket], tickets, folders)
     return 0
 
 
@@ -1531,7 +1641,7 @@ def abandoned_spec(spec, reason):
     return "".join(lines)
 
 
-def close_work(project, slug, reason):
+def close_work(project, tickets, slug, reason):
     slug = slug.rstrip("/")
     path = project.at(WORK) / slug
     if not slug or "/" in slug or slug.startswith(".") or not path.is_dir():
@@ -1553,7 +1663,7 @@ def close_work(project, slug, reason):
     if problems:
         raise Stop(f"{project.relative(folder.spec)}: {problems[0]}")
 
-    tickets, doomed, kept = [], [], []
+    doomed, kept = [], []
     if reason is None:
         if not folder.tasks:
             raise Refused(
@@ -1572,18 +1682,15 @@ def close_work(project, slug, reason):
         ]
         if owed:
             raise Refused("\n".join(owed))
-        tickets = load_tickets(project)
-        for number in folder.closes:
-            found = [ticket for ticket in tickets if ticket.number == number]
-            if not found:
-                kept.append(f"T-{number} is not in the Tracker: nothing to delete")
-            for ticket in found:
-                if ticket.is_open:
-                    doomed.append(ticket)
-                else:
-                    kept.append(
-                        f"kept T-{number}, which is rejected: {project.relative(ticket.path)}"
-                    )
+        for key in folder.closes:
+            refuse_shared_id(project, tickets, key)
+            ticket = next((ticket for ticket in tickets if ticket.key == key), None)
+            if ticket is None:
+                kept.append(f"T-{key} is not in the Tracker: nothing to delete")
+            elif ticket.is_open:
+                doomed.append(ticket)
+            else:
+                kept.append(f"kept T-{key}, which is rejected: {project.relative(ticket.path)}")
 
     plan = [path / "plan.md"] if (path / "plan.md").is_file() else []
     leaving = [ticket.path for ticket in doomed] + [task.path for task in folder.tasks] + plan
@@ -1630,6 +1737,20 @@ def close_free_form(project, folder):
     return 0
 
 
+def refuse_shared_name(project, tickets, target):
+    """Stops when `target` is a Work folder's slug and also the ID of a Ticket it does not close.
+
+    Nothing then says which one is meant, and either way files would be deleted.
+    """
+    keys = named_keys(target, tickets)
+    if keys and not set(keys) & set(WorkFolder(project.at(WORK) / target).closes):
+        ids = " or ".join(f"`T-{key}`" for key in keys)
+        raise Stop(
+            f"{target} names a Ticket and a Work folder: write {ids} for the Ticket, "
+            f"`{target}/` for the Work folder"
+        )
+
+
 def command_close(project, args):
     reason = None
     if args.abandon is not None:
@@ -1638,20 +1759,26 @@ def command_close(project, args):
             raise Stop("`--abandon` needs a reason")
     if project.worklist_repo is None:
         raise Refused(f"{NO_WORKLIST_REPO}, so history keeps what the Close-out deletes")
-    number = ticket_number(args.target)
-    if number is None:
-        return close_work(project, args.target, reason)
+    tickets = load_tickets(project)
+    warn_shared_ids(project, tickets)
+    # A slug can look like an ID with no `T-` (`ivi8`, `38`); written in full, an ID is a Ticket's.
+    is_id = bool(typed_keys(args.target))
+    is_folder = ticket_key(args.target) is None and (project.at(WORK) / args.target).is_dir()
+    if is_id and is_folder and reason is None:
+        refuse_shared_name(project, tickets, args.target)
+    if is_folder or not is_id:
+        return close_work(project, tickets, args.target, reason)
     if reason is not None:
         raise Stop("`--abandon` is for a Work folder: a Ticket that will not be done is `rejected`")
-    return close_ticket(project, number)
+    return close_ticket(project, tickets, args.target)
 
 
 # guard: whether /implement may build one Ticket by itself.
 
 
-def refusals(ticket, open_numbers, holders):
+def refusals(ticket, open_keys, holders):
     """Yields each reason one Ticket is not for /implement."""
-    name = f"T-{ticket.number}"
+    name = f"T-{ticket.key}"
     if ticket.unreadable:
         yield f"{name} cannot be read ({ticket.unreadable}): run `tickets check`"
         return
@@ -1663,7 +1790,7 @@ def refusals(ticket, open_numbers, holders):
     size = ticket.text("size")
     if size != "S":
         yield f"{name} is size {size}, not S" if size else f"{name} has no size"
-    blockers = ticket.open_blockers(open_numbers)
+    blockers = ticket.open_blockers(open_keys)
     if blockers:
         yield f"{name} is blocked by {ticket_ids(blockers)}, still open"
     if ticket.build:
@@ -1681,18 +1808,16 @@ def refusals(ticket, open_numbers, holders):
 
 
 def command_guard(project, args):
-    number = ticket_number(args.id)
     tickets = load_tickets(project)
-    ticket = find_ticket(project, tickets, number) if number is not None else None
-    if ticket is None:
-        raise Stop(f"no Ticket {args.id} in the Tracker")
-    open_numbers = {other.number for other in tickets if other.is_open}
-    holders = [folder.slug for folder in load_work(project) if number in folder.closes]
-    reasons = list(refusals(ticket, open_numbers, holders))
+    warn_shared_ids(project, tickets)
+    ticket = named_ticket(project, tickets, args.id)
+    open_keys = {other.key for other in tickets if other.is_open}
+    holders = [folder.slug for folder in load_work(project) if ticket.key in folder.closes]
+    reasons = list(refusals(ticket, open_keys, holders))
     for reason in reasons:
         print(reason)
     if not reasons:
-        print(f"T-{number}: {ticket.title}")
+        print(f"T-{ticket.key}: {ticket.title}")
         if ticket.build:
             print(f"{BUILT_SAYS}: {ticket.build}")
     return 1 if reasons else 0
@@ -1927,10 +2052,10 @@ def plural(count, noun):
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def worklist_files(project):
+def worklist_files(project, tickets):
     """Every Ticket, rejected ones included, then each Work folder's spec and Tasks, as
     (paths, what they are: `<t> Tickets (<r> rejected), <s> specs, <k> Tasks`)."""
-    tickets = sorted(load_tickets(project), key=lambda ticket: (ticket.path.parent, ticket.number))
+    tickets = sorted(tickets, key=lambda ticket: (ticket.path.parent, key_order(ticket.key)))
     paths = [ticket.path for ticket in tickets]
     specs = tasks = 0
     for folder in load_work(project):
@@ -1951,7 +2076,9 @@ def command_search(project, args):
             keywords.append(keyword)
     if not all(keyword.strip() for keyword in keywords):
         raise Stop("a blank keyword matches every file: give words")
-    paths, kinds = worklist_files(project)
+    tickets = load_tickets(project)
+    warn_shared_ids(project, tickets)
+    paths, kinds = worklist_files(project, tickets)
     listed = ", ".join(f"`{keyword}`" for keyword in keywords)
 
     matches, unread = [], []
@@ -2091,11 +2218,12 @@ the ranking:
      on.
   4. A Ticket with no flag whose next step is a skill: a built Ticket first,
      finishing before starting, then the first row of Tickets, so by priority
-     (now, next, later, none), then by ID. The skill is its Next cell with the
-     Ticket's ID: /triage <id>, /implement <id>, /to-spec <id>. A built Ticket
-     gets /implement <id>, with the reason `built, awaits your approval` and
-     its build. A `needs-grilling` Ticket gets /brainstorm <id> when it is to
-     brainstorm, otherwise /grill <id>.
+     (now, next, later, none), then by `filed`, oldest first, then by ID,
+     numbers in their order before words in alphabetical order. The skill is
+     its Next cell with the Ticket's ID: /triage <id>, /implement <id>,
+     /to-spec <id>. A built Ticket gets /implement <id>, with the reason
+     `built, awaits your approval` and its build. A `needs-grilling` Ticket
+     gets /brainstorm <id> when it is to brainstorm, otherwise /grill <id>.
   5. A Ticket off the ladder, whatever its flags, the first row of Tickets:
      /triage <id>, which rewrites it until `tickets check` passes.
   6. Anything else still open (Tickets that wait on the user, flagged ones, a
@@ -2122,6 +2250,25 @@ given Tickets:
     reason opening with why each Ticket given leads nowhere.
 """
 
+HELP_IDS = """\
+A Ticket ID is taken in any case, the `T` and its hyphen optional: `ivi8`,
+`T-ivi8`, `t-IVI8` and `Tivi8` name T-ivi8; `38`, `T38` and `T-38` name T-38.
+Where a leading `t` fits two Tickets (`tivi8`, with both T-tivi8 and T-ivi8 in
+the Tracker), the command stops: write the ID with its `T-`.
+"""
+
+HELP_SHARED = """\
+When two Tickets share an ID, in one Area or in two, a rejected one included, a
+warning comes before anything else, `warning: T-<id> names two Tickets:
+<path>, <path>`, and the command goes on.
+"""
+
+HELP_SHARED_GIVEN = f"""\
+{HELP_SHARED}
+Given that ID, it refuses and changes nothing: rename one of the two by hand
+(file name, title, mentions), then run again.
+"""
+
 HELP_EXITS = """\
 exit codes:
   0  the command ran and found nothing wrong
@@ -2130,17 +2277,33 @@ exit codes:
   What each command's 1 and 2 mean: tickets <command> --help
 """
 
-HELP_NEW = """\
-Files a Ticket under the Area, with the next ID and `needs-triage`, and prints
-its path. The ID is the number in docs/tickets/.next-id, and the counter goes up
-by one. An `idea` starts at priority `later`. Fill in the body afterwards; the
-Ticket stays uncommitted until a skill or the user commits it.
+HELP_NEW = f"""\
+Files a Ticket under the Area, with an ID drawn at random and `needs-triage`,
+and prints its path. An `idea` starts at priority `later`. Fill in the body
+afterwards; the Ticket stays uncommitted until a skill or the user commits it.
+
+The ID is `T-`, a word then a number from 1 to 99, like T-ivi8 or T-tolu52.
+The word has one of four shapes, V a vowel and C a consonant:
+
+  VCV    ota, or otta with the consonant doubled
+  CVC    bal, or baal with the vowel doubled
+  CVCV   tolu, or helo: an h may open it
+  VCVC   epic
+
+The vowels are a e i o u. No word has a q, w, y or x, or an h elsewhere, and
+none is a rude word in French or English. Every word is as likely, so two
+checkouts that each file three Tickets unseen share an ID about 1 time in
+182,000, and 1 time in 4,100 when they each file twenty.
+
+The ID is drawn again while a Ticket of the Tracker has it, in any Area,
+rejected Tickets included. For tests, the environment variable {SEED}
+seeds the draw: the same value in the same Tracker gives the same ID.
 
 exit codes:
   0  the Ticket is filed: its path is printed
   2  it could not run: no git repo, no project part, a project part that does
-     not conform, an Area the project part does not list, a title with no
-     letter or digit, or a counter it cannot read
+     not conform, an Area the project part does not list, or a title with no
+     letter or digit
 """
 
 HELP_CHECK = """\
@@ -2168,23 +2331,35 @@ file.
 
 {HELP_TABLE}
 {HELP_GIVEN}
+{HELP_IDS}
+{HELP_SHARED_GIVEN}
 exit codes:
   0  the table is printed
-  2  it could not run: no git repo, no project part, or a Ticket given that is
-     not in the Tracker
+  2  it could not run: no git repo, no project part, or an ID given that names
+     no Ticket of the Tracker, that several files carry or that may name two
 """
 
-HELP_CLOSE = """\
+HELP_CLOSE = f"""\
 The Close-out, on files only, as the Tracker standard's "Close-out" defines it.
 
   tickets close <slug>: the Close-out of a Work folder. A rejected Ticket in
     `closes` is kept. Any other file of the folder (notes, assets) is left in
     place and named: move or delete it, then the folder.
-  tickets close T-<n>: the Close-out of a single Ticket.
+  tickets close T-<id>: the Close-out of a single Ticket.
   tickets close <slug> --abandon "<reason>": abandons the work. Tasks need not
     be done.
   A Work folder with no spec and no Task is deleted, every file of it, and
   nothing is archived. It cannot be abandoned: it has no spec to archive.
+
+{HELP_IDS}
+{HELP_SHARED_GIVEN}
+When a Work folder has the name typed (`ivi8`), that folder is closed, unless a
+Ticket it does not close has that ID too: the command then stops and changes
+nothing, save with `--abandon`, which is for a Work folder alone. `T-ivi8` is
+always the Ticket and `ivi8/` the Work folder.
+
+A Work folder whose spec names a shared ID in `closes` is refused the same way,
+save with `--abandon`, which deletes no Ticket.
 
 When it deletes a Ticket, it also removes that ID from the `blocked_by` of the
 other Tickets and from the `closes` of the other specs, so `check` still passes.
@@ -2199,14 +2374,16 @@ exit codes:
      in the Worklist repo (its history is the only copy afterwards: commit
      first), or docs/ is under no git repo
   2  it could not run: no git repo, no project part, no such Ticket or Work
-     folder, an ID that several files carry, a Work folder with Tasks and no
-     spec or with a spec it cannot read, a spec that cannot be archived (no
-     date, an archive of that name already there, a `closes` it cannot read, a
-     docs/specs-archives/ it cannot create), or `--abandon` with no reason, on
-     a Ticket or on a folder with no spec
+     folder, an ID, given or in the spec's `closes`, that several files carry,
+     an ID given that may name two Tickets, a name that is both a Ticket's and a
+     Work folder's, a Work folder with Tasks and no spec or with a spec it
+     cannot read, a spec that cannot be archived (no date, an archive of that
+     name already there, a `closes` it cannot read, a docs/specs-archives/ it
+     cannot create), or `--abandon` with no reason, on a Ticket or on a folder
+     with no spec
 """
 
-HELP_GUARD = """\
+HELP_GUARD = f"""\
 For /implement: whether it may build that Ticket by itself. It may not when the
 Ticket cannot be read, the label is not `ready-to-implement`, the size is not S,
 an open Ticket blocks it, `## Brief` has no acceptance criterion, or a Work
@@ -2219,13 +2396,15 @@ its `## Waiting on` holding the approval line
 
 with its `## Brief` just above it. The other checks are the same.
 
+{HELP_IDS}
+{HELP_SHARED_GIVEN}
 exit codes:
   0  nothing stands in the way: it prints the Ticket's ID and title, and for a
-     built Ticket a second line, `built, awaits your approval: <first>..<last>
-     on <branch>`
+     built Ticket the line `built, awaits your approval: <first>..<last> on
+     <branch>`
   1  it prints one line per reason it may not
   2  it could not run: no git repo, no project part, no such Ticket, or an ID
-     that several files carry
+     that several files carry or that may name two Tickets
 """
 
 HELP_DIFF = """\
@@ -2285,7 +2464,7 @@ exit codes:
      docs/ with no project's repo around it
 """
 
-HELP_SEARCH = """\
+HELP_SEARCH = f"""\
 For /scan-tickets: every file of the Worklist holding at least one of the
 keywords, printed in full. It searches every Ticket of the Tracker, rejected
 ones included, and the spec.md and Tasks of every Work folder; not plan.md, nor
@@ -2303,7 +2482,7 @@ then `no file holds `<keyword>`, ...` when some keywords match nothing,
 `<path>: not UTF-8 text, not searched` for a file it cannot read, then each
 matching file, Tickets first, under its path and the keywords it holds:
 
-  ==> docs/tickets/<area>/T-<n>-<slug>.md: <keyword>, ...
+  ==> docs/tickets/<area>/T-<id>-<slug>.md: <keyword>, ...
   <the whole file>
 
 With no match it prints one line:
@@ -2311,6 +2490,7 @@ With no match it prints one line:
   no file matches `<keyword>`, ...: <n> files searched, <t> Tickets
     (<r> rejected), <s> specs, <k> Tasks
 
+{HELP_SHARED}
 exit codes:
   0  the search ran: the matching files are printed, or the line saying there
      is none
@@ -2343,7 +2523,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
 
     new = add_command(
-        commands, "new", "file a Ticket with the next ID and `needs-triage`", HELP_NEW
+        commands, "new", "file a Ticket with a drawn ID and `needs-triage`", HELP_NEW
     )
     new.add_argument("--area", required=True)
     new.add_argument("--category", required=True, choices=CATEGORIES)
@@ -2369,7 +2549,7 @@ def main():
     table.add_argument(
         "ids",
         nargs="*",
-        metavar="T-<n>",
+        metavar="T-<id>",
         help="print only these Tickets' rows, and the skill to run next for them",
     )
     table.set_defaults(run=command_table)
@@ -2380,7 +2560,7 @@ def main():
         "the Close-out, on files only: of a Work folder, or of one Ticket",
         HELP_CLOSE,
     )
-    close.add_argument("target", metavar="<slug>|T-<n>")
+    close.add_argument("target", metavar="<slug>|T-<id>")
     close.add_argument(
         "--abandon", metavar="<reason>", help="drop the Work folder's work and keep its Tickets"
     )
@@ -2393,7 +2573,7 @@ def main():
         "it may not",
         HELP_GUARD,
     )
-    guard.add_argument("id", metavar="T-<n>")
+    guard.add_argument("id", metavar="T-<id>")
     guard.set_defaults(run=command_guard)
 
     diff = add_command(
