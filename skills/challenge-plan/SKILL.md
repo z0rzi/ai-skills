@@ -1,6 +1,6 @@
 ---
 name: challenge-plan
-description: Stress-test a Work folder's spec and its Tasks before coding — two independent agents fact-check its premises and attack its design. Optional slug argument.
+description: Stress-test a Work folder's spec and its Tasks before coding — three independent agents fact-check its premises, attack its design and look for contradictions inside it. Optional slug argument.
 argument-hint: "[Work folder slug or path]"
 disable-model-invocation: true
 ---
@@ -10,15 +10,18 @@ disable-model-invocation: true
 Run this on a design spec or implementation plan **before any code is written**. A flaw found
 now costs a paragraph; found after implementation it costs a branch.
 
-Two agents with no session context review the document in parallel, each with one job:
+Three agents with no session context review the document in parallel, each with one job:
 
 - **Fact-checker** — are the premises true? Verifies every factual claim against primary
   sources (installed library source, versioned docs, the code itself).
 - **Design critic** — is the solution right? Assumes the facts hold and attacks the design:
   failure scenarios, wrong layer, missed alternatives, over-engineering, untestable claims.
+- **Consistency checker** — can every line hold at once? Sets the document's own lines
+  against each other, and against what the code must do to meet them all.
 
-Keeping them separate matters: a reviewer asked to do both drifts into approving the design
-because the facts check out, or into dismissing the facts because the design looks sound.
+Keeping them separate matters: a reviewer given several of these jobs drifts into approving
+the design because the facts check out, or into dismissing the facts because the design looks
+sound, and reads past two lines that cannot both hold.
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used
 here (Work folder, Ticket) and the commit rule. The script is
@@ -52,11 +55,11 @@ Read the document in full. Then write down, for your own dispatch prompts:
 Do **not** summarise the design for the agents or tell them what you think of it. Give them
 the document path and let them read it.
 
-## 2. Dispatch both agents in parallel
+## 2. Dispatch the three agents in parallel
 
-One message, two Agent calls, `subagent_type: "general-purpose"`, on the **most capable
-model available**. Both are **read-only**: they change nothing and commit nothing. Wait for
-both reports; do not review in parallel yourself.
+One message, three Agent calls, `subagent_type: "general-purpose"`, on the **most capable
+model available**. All are **read-only**: they change nothing and commit nothing. Wait for
+the three reports; do not review in parallel yourself.
 
 ### Fact-checker prompt must contain
 
@@ -118,6 +121,28 @@ both reports; do not review in parallel yourself.
   recommended alternative; what the design gets right and must keep; and a verdict —
   **implement as written / implement after specific changes / rethink** — stated directly.
 
+### Consistency checker prompt must contain
+
+- The document path, the plan and the Tasks beside it included, with the instruction to read
+  it all first; plus the code it touches, as paths to read.
+- The one job: *"Find where this document contradicts itself. Whether its claims about the
+  existing code and libraries are true is left to a separate fact-checker, and whether the
+  design is good to a separate design critic. Take both as given."*
+- **First, the list.** Every line of these four kinds, quoted with its line number,
+  wherever it sits (prose, user stories, Tasks, out of scope):
+  - what **stays**, "as before" and "as precise as" included;
+  - what **goes**;
+  - who **alone** reads, imports or owns what, and what a module must not import;
+  - what is **declared once**, and where.
+- **Then the check**, line by line down the list:
+  - against every other line: does one remove, move or forbid what another keeps or needs?
+  - against the code: what must the code do to meet this line (what it imports, what it
+    reads, what a type derives from), and does another line forbid that? Two lines that
+    never name the same thing often collide only here.
+- Deliverable: the list; then each contradiction as **the two lines quoted**, with their line
+  numbers and why both cannot hold, naming the code step that makes them collide when there
+  is one. When every line can hold at once, say so.
+
 ## 3. Verify before you believe
 
 Agents are wrong sometimes, including confidently. Before relaying:
@@ -125,9 +150,12 @@ Agents are wrong sometimes, including confidently. Before relaying:
 - **Independently re-check every finding that would change the design** — rerun the probe,
   read the cited line, execute the pure function. Two independent reviewers agreeing is
   strong evidence; one reviewer's unverified keystone claim is not.
-- **Reconcile the two reports.** The fact-checker often settles a question the design critic
-  left open (or refutes a premise the critic assumed). Say where they converge and where
-  they conflict.
+- **Re-read both lines of each contradiction** in the document, in their context, and look for
+  one implementation that meets both and every other line. Finding one clears the
+  contradiction: report it as a wording to make plain.
+- **Reconcile the three reports.** The fact-checker often settles a question the design critic
+  left open (or refutes a premise the critic assumed), or which of two contradictory lines can
+  hold. Say where they converge and where they conflict.
 - Note which conclusions rest on UNVERIFIABLE claims and what runtime check would settle them.
 
 ## 4. Report to the user
@@ -135,8 +163,9 @@ Agents are wrong sometimes, including confidently. Before relaying:
 Lead with the verdict and the findings that change the design, most severe first. For each,
 state your position — agree, or disagree with the reason (context the agent lacked) — and
 **own the flaws plainly**: if the document was wrong, say what was wrong and why, without
-hedging or self-flagellation. Then list what survives intact, the overlooked primitives, and
-the runtime checks still owed.
+hedging or self-flagellation. Give each contradiction that stood as its two lines quoted, why
+both cannot hold, and the one you propose to keep. Then list what survives intact, the
+overlooked primitives, and the runtime checks still owed.
 
 End with a concrete proposal for the revised design, and ask for confirmation on any choice
 that changes user-visible behaviour or scope.
@@ -145,10 +174,11 @@ that changes user-visible behaviour or scope.
 
 **The document stays as it is until the user has agreed** to the revisions. Once they have,
 rewrite it so it describes the corrected design — including the rejected alternatives and
-why — rather than appending a changelog to the flawed version.
+why — rather than appending a changelog to the flawed version. Settle each
+contradiction here: every line of the document you rewrite agrees on that point.
 
-For a Work folder's spec, commit it by `STANDARD.md`, "The commit rule". Done when no line
-of `tickets check` names the spec and it is committed.
+For a Work folder's spec, commit it by `STANDARD.md`, "The commit rule". Done when every
+contradiction is settled in it, no line of `tickets check` names it, and it is committed.
 Then name the next step: `/to-spec <slug>` when the folder has no Tasks yet; with Tasks,
 name each one the revision makes wrong, for the user to settle. Any other
 document is rewritten the same way, and its commit is left to the user.
