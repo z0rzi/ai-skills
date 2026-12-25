@@ -582,7 +582,7 @@ def check_title(body, start):
 def check_ticket_ids(name, value, open_keys):
     """Yields what is wrong in a field that lists open Tickets (`blocked_by`, `closes`).
 
-    With no `open_keys`, only the form of the IDs is checked.
+    With no `open_keys`, only the form of the IDs is checked: a repeated one passes.
     """
     items = as_list(value)
     if items is None:
@@ -594,6 +594,10 @@ def check_ticket_ids(name, value, open_keys):
             yield f"`{name}` names `{item}`, which is not a Ticket ID like T-3 or T-ivi8"
         elif open_keys is not None and key not in open_keys:
             yield f"`{name}` names {item}, which is not an open Ticket"
+    if open_keys is not None:
+        for key, count in Counter(ticket_keys(value)).items():
+            if count > 1:
+                yield f"`{name}` names T-{key} more than once"
 
 
 def check_label(label, size, body):
@@ -963,7 +967,8 @@ class WorkFolder:
 
     @property
     def closes(self):
-        return ticket_keys(self.fields.get("closes", ""))
+        """The keys of the Tickets the spec closes, each once, in the order written."""
+        return list(dict.fromkeys(ticket_keys(self.fields.get("closes", ""))))
 
     def count(self, status):
         return sum(1 for task in self.tasks if task.status == status)

@@ -673,6 +673,24 @@ class CheckTicketTest(CheckCase):
 
         self.assertViolation(self.PATH, "T-2")
 
+    def test_a_list_of_tickets_names_each_one_once(self):
+        self.write("docs/tickets/recording/T-2-b.md", ticket(2))
+        self.write("docs/tickets/recording/T-ivi8-c.md", ticket("ivi8"))
+        cases = [
+            ("[T-2, T-2]", "T-2"),
+            ("[T-2, T-ivi8, T-02, T-2]", "T-2"),
+            ("[T-ivi8, T-2, T-ivi8]", "T-ivi8"),
+        ]
+        for value, repeated in cases:
+            with self.subTest(value=value, where="blocked_by"):
+                self.write(self.PATH, ticket(1, {"blocked_by": value}))
+                self.assertViolation(self.PATH, f"`blocked_by` names {repeated} more than once")
+                self.write(self.PATH, ticket(1))
+            with self.subTest(value=value, where="closes"):
+                path = self.write(self.SPEC, SPEC.replace("closes: []", f"closes: {value}"))
+                self.assertViolation(self.SPEC, f"`closes` names {repeated} more than once")
+                path.unlink()
+
     def test_numbers_and_words_block_each_other_and_close_together(self):
         self.write("docs/tickets/map/T-38-a.md", ticket(38, {"blocked_by": "[T-ivi8]"}))
         self.write("docs/tickets/recording/T-ivi8-b.md", ticket("ivi8", {"blocked_by": "[T-38]"}))
@@ -2284,6 +2302,28 @@ class CloseWorkFolderTest(CloseCase):
                 f"archived {self.SPEC} as {self.ARCHIVE}",
             ],
         )
+
+    def test_a_ticket_named_twice_in_closes_is_deleted_once(self):
+        for closes in ("[T-1, T-1]", "[T-1, T-01]"):
+            with self.subTest(closes=closes):
+                self.work_folder(closes=closes)
+
+                result = self.close("last-camera")
+
+                self.assertClosed(result)
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    [
+                        f"deleted {self.TICKET}",
+                        f"deleted {self.TASKS[0]}",
+                        f"deleted {self.TASKS[1]}",
+                        f"deleted {self.PLAN}",
+                        f"archived {self.SPEC} as {self.ARCHIVE}",
+                    ],
+                )
+                self.assertFalse(self.exists(self.FOLDER))
+                self.assertCheckPasses()
+                (self.repo / self.ARCHIVE).unlink()
 
     def test_the_worklist_conforms_after_the_close_out(self):
         self.work_folder()

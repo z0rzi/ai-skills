@@ -248,7 +248,7 @@ built one, whose Brief stays the one built.
 - A done Ticket is deleted at the Close-out. The Worklist repo's history is the archive.
 - A rejected Ticket stays in its Area folder, so the same request coming back is caught as a
   duplicate.
-- Every ID in a Ticket's `blocked_by` and in a spec's `closes` is an open Ticket.
+- Every ID in a Ticket's `blocked_by` and in a spec's `closes` is an open Ticket, named once.
   `tickets close` takes a closed Ticket out of both. When you reject a Ticket, take its ID
   out of both by hand.
 
