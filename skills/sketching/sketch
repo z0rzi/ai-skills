@@ -141,12 +141,18 @@ class Page:
             content = copy.deepcopy(self.EMPTY)
             if self.script.exists():
                 content = json.loads(self.script.read_text().removeprefix(self.CONTENT))
+                # The lines of an older story may have no questions, which the page code of today needs.
+                for heading in content["story"] or []:
+                    for line in heading["lines"]:
+                        line.setdefault("questions", [])
             yield content
             if content == self.EMPTY and not self.file.exists():
                 return
+            html = self.html().encode()
             write(self.script, (self.CONTENT + json.dumps(content)).encode())
-            if not self.file.exists():
-                write(self.file, self.html().encode())
+            # A page built by other page code is built again; a current one is left alone.
+            if not self.file.exists() or self.file.read_bytes() != html:
+                write(self.file, html)
 
     @contextlib.contextmanager
     def alone(self):

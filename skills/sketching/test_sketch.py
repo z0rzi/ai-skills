@@ -59,9 +59,9 @@ class SketchCase(unittest.TestCase):
         place = place or ("--section", "1", "Orders")
         return self.sketch("draw", str(self.folder), *place, input=text, env=env)
 
-    def sketch(self, *args, input="", env=None):
+    def sketch(self, *args, input="", env=None, script=SCRIPT):
         return subprocess.run(
-            [str(SCRIPT), *args],
+            [str(script), *args],
             input=input,
             capture_output=True,
             text=True,
@@ -2742,6 +2742,53 @@ class OpeningTest(SketchCase):
 
         self.assertLess(time.monotonic() - start, 10)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+
+class PageCodeTest(SketchCase):
+    """A page folder kept across a change of the page's code."""
+
+    def draw_with_older_code(self, text, *place):
+        """Draws `text` with a copy of the command whose page has another CSS and one script fewer."""
+        older = self.folder / "older"
+        if not older.exists():
+            for skill in [SCRIPT.parent, SCRIPT.parent.parent / "explain-me"]:
+                shutil.copytree(skill, older / skill.name)
+            (older / "sketching" / "page.css").write_text("body { color: red }")
+            command = older / "sketching" / "sketch"
+            command.write_text(command.read_text().replace('"keys.js", ', ""))
+        result = self.sketch("draw", str(self.folder), *place, input=text, script=older / "sketching" / "sketch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_draw_rebuilds_a_page_of_older_code_and_keeps_its_drawings(self):
+        self.draw_with_older_code("mindmap\n  Red\n", "--section", "1", "Orders")
+        self.draw_with_older_code("1 Orders are red\n", "--story")
+
+        page = self.drawn("mindmap\n  Blue\n", "--section", "2", "Report")
+
+        new = self.folder / "new"
+        self.sketch("draw", str(new), "--section", "1", "Orders", input=FLOW)
+        self.assertEqual((self.folder / "sketch.html").read_text(), (new / "sketch.html").read_text())
+        words = " ".join(self.labels(page).split())
+        self.assertEqual(words, "1 Orders are red 1 Orders Red 2 Report Blue")
+
+    def test_a_story_drawn_before_its_lines_named_questions_is_kept(self):
+        self.draw("1 Orders are red\n", "--story")
+        script = self.folder / "sketch.js"
+        script.write_text(script.read_text().replace(', "questions": []', ""))
+        self.assertNotIn("questions", script.read_text())
+
+        page = self.drawn("mindmap\n  Blue\n")
+
+        self.assertEqual(" ".join(self.labels(page).split()), "1 Orders are red 1 Orders Blue")
+
+    def test_a_draw_leaves_a_page_of_the_current_code_as_it_is(self):
+        self.draw(FLOW)
+        before = (self.folder / "sketch.html").stat()
+
+        self.draw(ORDERS, "--section", "2", "Report")
+
+        after = (self.folder / "sketch.html").stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
 
 
 class DeletionTest(SketchCase):
