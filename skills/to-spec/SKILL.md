@@ -80,6 +80,11 @@ One file per Task, `docs/work/<slug>/<NN>-<task-slug>.md`, with the template bel
 - `status: open` on every new Task.
 - `blocked_by` lists Task numbers of this folder (`[01, 03]`), empty (`[]`) when the Task can start immediately.
 - At least one acceptance criterion per Task, each one a `- [ ]` line an agent or the user can check as true or false.
+- **What disappears is a criterion.** When the spec lists names that disappear, each Task that removes some of them for good carries a literal search command for the names it removes, over the project's source folders (a second exception to avoiding paths), met when it prints nothing. The last Task touching any of the names carries it for the whole list, in place of its own names. A spec with no such list adds no such criterion. For example:
+
+  ```markdown
+  - [ ] `grep -rnwE "<name>|<name>" <source folder> <source folder>` prints nothing
+  ```
 
 <task-template>
 
