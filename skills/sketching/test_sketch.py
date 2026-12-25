@@ -899,6 +899,44 @@ class CodeTest(SketchCase):
         self.assertGreaterEqual(added, box["right"] - 1)
         self.assertEqual(removed, added)
 
+    def drag(self, page, start, end):
+        """The text the owner selects by dragging from the left of the line of code `start` to the end of `end`."""
+        left, top, right, bottom = page.evaluate(
+            "(([a, b]) => [a.left, (a.top + a.bottom) / 2, b.right, (b.top + b.bottom) / 2])"
+            f"([$$('.drawings .cl')[{start}], $$('.drawings .src')[{end}]].map(e => e.getBoundingClientRect()))"
+        )
+        # Just inside the first line, and past the end of the last.
+        left, right = left + 1, right + 20
+        self.mouse(page, "mousePressed", left, top)
+        self.mouse(page, "mouseMoved", right, bottom)
+        self.mouse(page, "mouseReleased", right, bottom)
+        return page.evaluate("getSelection().toString()")
+
+    def triple_click(self, page, line):
+        """The text the owner selects by a triple click on the code of the line `line`."""
+        x, y = page.evaluate(
+            f"(r => [r.left + 30, (r.top + r.bottom) / 2])($$('.drawings .src')[{line}].getBoundingClientRect())"
+        )
+        for count in [1, 2, 3]:
+            self.mouse(page, "mousePressed", x, y, count)
+            self.mouse(page, "mouseReleased", x, y, count)
+        return page.evaluate("getSelection().toString()")
+
+    def mouse(self, page, kind, x, y, count=1):
+        page.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", buttons=1, clickCount=count)
+
+    def test_a_triple_click_on_a_line_selects_its_code_alone(self):
+        page = self.drawn("code\n  🤖 remind(after=3)\n  + ship(today)\n  if late:\n    stop()\n")
+
+        selected = [self.triple_click(page, line).rstrip("\n") for line in range(4)]
+
+        self.assertEqual(selected, ["remind(after=3)", "ship(today)", "if late:", "  stop()"])
+
+    def test_a_selection_over_several_lines_is_their_code_alone(self):
+        page = self.drawn("code\n  🤖 if late:\n    + remind(after=7)\n  ship(today)\n")
+
+        self.assertEqual(self.drag(page, 0, 2), "if late:\n  remind(after=7)\nship(today)")
+
     # Each numbered line of code, its box not scrolled: where its number ends, measured on a copy of the line
     # whose number takes no more room than it needs; where its 🤖 and its sign are, if it has them; where its
     # code starts; and how wide a character is.
