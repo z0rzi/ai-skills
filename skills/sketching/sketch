@@ -406,6 +406,8 @@ theme: a story at the top, a line per decision, then a numbered section per subj
 is being built, with its drawings. The page opens by itself at the first drawing, and follows
 the next ones without moving: a section drawn since the last round says "changed", or "new".
 The user scrolls it with j and k, and with h and l the drawing in view that scrolls sideways.
+g and G take them to the start and the end of the page, n and N to the next and the previous
+heading or section.
 
 Each drawing is checked in headless Brave first. If one is broken, the command says
 what is wrong and exits 1, and the page stays as it was.

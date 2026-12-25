@@ -2011,8 +2011,13 @@ class StickyTest(SketchCase):
         self.assertEqual(self.words(), ["Estimation", "3 History"])
 
 
+# Shift, among the modifiers of a key.
+SHIFT = 8
+
+
 class KeysTest(SketchCase):
-    """The keys of a pager: j and k scroll the page, h and l the box in view that scrolls sideways."""
+    """The keys of a pager: j and k scroll the page, h and l the box in view that scrolls sideways, g and G go to the
+    start and the end of the page, n and N to the next and the previous stop."""
 
     # Wide enough to scroll sideways in a window 600 pixels wide.
     WIDE_CODE = "code\n  " + "remind(after=7) and " * 8 + "stop()\n  ship(today)\n"
@@ -2050,7 +2055,7 @@ class KeysTest(SketchCase):
 
     def typed(self, key, modifiers):
         """What the keyboard says of `key` with `modifiers`: Shift writes it in capitals."""
-        shifted = key.upper() if modifiers & 8 else key
+        shifted = key.upper() if modifiers & SHIFT else key
         return dict(key=shifted, code=f"Key{key.upper()}", windowsVirtualKeyCode=ord(key.upper()), modifiers=modifiers)
 
     def hold(self, page, key, seconds, every=None):
@@ -2265,6 +2270,176 @@ class KeysTest(SketchCase):
         self.assertEqual(self.seen(page)[0], start + 2 * step + 200)
         self.assertEqual(self.top(page, "Report"), before - step)
 
+    # A story for n and N to go through.
+    STOPS = "## Estimation\n1 Server cost\n2 Rounding\n## Delivery\n3 Lyon\n4 Paris\n"
+
+    def open_on_stops(self, story=STOPS, width=600):
+        """The page of `story`, `width` pixels wide, with a tall section for each of its four lines."""
+        self.draw(story, "--story")
+        for number, title in enumerate(["Server cost", "Rounding", "Lyon", "Paris"], 1):
+            result = self.draw(TALL, "--section", str(number), title)
+        page = self.open(result.stdout.strip())
+        page.send("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+        self.seen(page)
+        return page
+
+    def end(self, page):
+        """How far down the page can be scrolled."""
+        return page.evaluate("document.documentElement.scrollHeight - innerHeight")
+
+    def press_every_key(self, page):
+        """Presses each key of the page, as the owner types it."""
+        for key in "jkhlgn":
+            self.press(page, key)
+        for key in "gn":
+            self.press(page, key, SHIFT)
+
+    def reached(self, page):
+        """The titles of the sections that start right under what is stuck at the top of the window, once the page
+        stops moving, each after its heading when that starts at the very top."""
+        self.seen(page)
+        return page.evaluate(
+            "$$('section').flatMap(section => {"
+            "  var box = section.parentElement.parentElement, h2 = $('h2', box);"
+            "  var stuck = h2 ? h2.getBoundingClientRect().bottom : 0;"
+            "  if (Math.abs(section.getBoundingClientRect().top - stuck) > 2) return [];"
+            "  var title = $('h3', section).getBoundingClientRect();"
+            "  if (title.top < stuck || title.bottom > innerHeight) return [];"
+            "  var starts = h2 && Math.abs(box.getBoundingClientRect().top) <= 2;"
+            "  return [(starts ? h2.innerText + ' / ' : '') + $('h3', section).innerText]; })"
+        )
+
+    def walk(self, page, modifiers=0):
+        """What each press of n, or of N with Shift in `modifiers`, reaches, until one leaves the page in place."""
+        stops, place = [], self.seen(page)
+        for _ in range(10):
+            self.press(page, "n", modifiers)
+            stops.append(self.reached(page))
+            if self.seen(page) == place:
+                return stops[:-1]
+            place = self.seen(page)
+        self.fail(f"it never stops: {stops}")
+
+    def test_shift_g_goes_to_the_end_of_the_page_and_g_to_its_start(self):
+        page = self.open_on_stops()
+        end = self.end(page)
+        self.assertGreater(end, 2000)
+
+        self.press(page, "g", SHIFT)
+        self.assertAlmostEqual(self.seen(page)[0], end, delta=1)
+        self.press(page, "g")
+        self.assertEqual(self.seen(page)[0], 0)
+
+    def test_n_goes_from_stop_to_stop_down_the_page_and_shift_n_back_up(self):
+        page = self.open_on_stops()
+        stops = [["Estimation / 1 Server cost"], ["2 Rounding"], ["Delivery / 3 Lyon"], ["4 Paris"]]
+
+        self.assertEqual(self.walk(page), stops)
+        self.assertEqual(self.walk(page, SHIFT), stops[-2::-1])
+
+    def test_sections_side_by_side_are_one_stop(self):
+        page = self.open_on_stops(width=1600)
+        stops = [["Estimation / 1 Server cost", "Estimation / 2 Rounding"], ["Delivery / 3 Lyon", "Delivery / 4 Paris"]]
+
+        self.assertEqual(self.walk(page), stops)
+        self.assertEqual(self.walk(page, SHIFT), stops[:1])
+
+    def test_with_no_heading_in_the_story_n_goes_from_section_to_section(self):
+        page = self.open_on_stops("1 Server cost\n2 Rounding\n3 Lyon\n4 Paris\n")
+
+        self.assertEqual(self.walk(page), [["1 Server cost"], ["2 Rounding"], ["3 Lyon"], ["4 Paris"]])
+
+    def test_a_last_section_too_short_to_reach_the_top_is_a_stop_at_the_end_of_the_page(self):
+        self.open_on_stops()
+        page = self.open(self.draw(ORDERS, "--section", "5", "Returns").stdout.strip())
+        self.press(page, "g", SHIFT)
+        end = self.seen(page)[0]
+        self.press(page, "g")
+
+        self.walk(page)
+
+        self.assertEqual(self.seen(page)[0], end)
+        self.assertTrue(0 < self.top(page, "Returns") < page.evaluate("innerHeight"))
+
+    def test_n_pressed_again_on_the_way_goes_on_to_the_stop_after(self):
+        page = self.open_on_stops()
+
+        self.press(page, "n")
+        self.press(page, "n")
+
+        self.assertEqual(self.reached(page), ["2 Rounding"])
+
+    def test_each_jump_glides_over_the_page(self):
+        page = self.open_on_stops()
+        for key, modifiers, way in [("g", SHIFT, 1), ("n", SHIFT, -1), ("g", 0, -1), ("n", 0, 1)]:
+            with self.subTest(key, modifiers=modifiers):
+                self.follow(page)
+                self.press(page, key, modifiers)
+                trail = self.trail(page)
+
+                self.assertGreaterEqual(len(trail), 10, trail)
+                steps = [(after - before) * way for before, after in zip(trail, trail[1:])]
+                self.assertGreaterEqual(min(steps), 0, trail)
+                self.assertLess(max(steps), sum(steps) / 3, trail)
+
+    def test_a_section_redrawn_during_a_jump_does_not_change_where_it_ends(self):
+        for key, modifiers, start in [
+            ("g", 0, "Paris"), ("g", SHIFT, "Server cost"), ("n", 0, "Server cost")
+        ]:
+            with self.subTest(key, modifiers=modifiers):
+                page = self.open_on_stops()
+                self.scroll_to(page, start, 0)
+
+                self.press(page, key, modifiers)
+                # A stand-in for a redraw: the first section grows by 300 pixels while the page moves.
+                page.evaluate(
+                    "new Promise(resolve => { var from = scrollY; (function look() {"
+                    "  if (scrollY === from) return requestAnimationFrame(look);"
+                    f"  {SECTION}('Server cost').append(Object.assign(document.createElement('div'), {{style: 'height: 300px'}}));"
+                    "  resolve(); })(); })"
+                )
+                place = self.seen(page)[0]
+
+                if key == "n":
+                    self.assertEqual(self.reached(page), ["2 Rounding"])
+                else:
+                    self.assertAlmostEqual(place, self.end(page) if modifiers else 0, delta=1)
+
+    def test_n_right_after_k_at_the_top_of_the_page_still_lands_on_the_stop(self):
+        page = self.open_on_stops()
+        page.evaluate("scrollTo(0, 10)")
+
+        # A frame apart: k still has further to go than the top of the page.
+        page.evaluate(
+            "(async () => { for (var key of ['k', 'n']) {"
+            "  document.body.dispatchEvent(new KeyboardEvent('keydown', {key: key, code: key, bubbles: true}));"
+            "  document.body.dispatchEvent(new KeyboardEvent('keyup', {key: key, code: key, bubbles: true}));"
+            "  await new Promise(requestAnimationFrame); } })()"
+        )
+
+        self.assertEqual(self.reached(page), ["Estimation / 1 Server cost"])
+
+    def test_j_or_k_pressed_during_a_jump_takes_over_from_it(self):
+        page = self.open_on_stops()
+
+        self.press(page, "g", SHIFT)
+        self.press(page, "k")
+
+        self.assertLess(self.seen(page)[0], self.end(page) - 500)
+
+    def test_a_diagram_enlarged_during_a_jump_stops_it(self):
+        page = self.open_on_stops()
+
+        self.press(page, "g", SHIFT)
+        under_way = page.evaluate(
+            "new Promise(resolve => (function look() { if (!scrollY) return requestAnimationFrame(look);"
+            "  $('svg[id^=drawing]').dispatchEvent(new MouseEvent('click', {bubbles: true})); resolve(scrollY); })())"
+        )
+
+        end = self.end(page)
+        self.assertGreater(under_way, 0)
+        self.assertLess(self.seen(page)[0], end - 100)
+
     def test_h_and_l_scroll_sideways_the_box_whose_middle_is_nearest_the_window_s_middle(self):
         page = self.open_on(self.WIDE_CODE, self.WIDE_CODE, self.WIDE_CODE)
         down, before = self.middle_on(page, 1)
@@ -2309,11 +2484,11 @@ class KeysTest(SketchCase):
         page.evaluate("$('.code').scrollLeft = 40")
         before = self.seen(page)
 
-        for modifiers in [1, 2, 4, 8]:
-            for key in "jkhl":
+        # Shift alone makes G and N of g and n.
+        for modifiers, keys in [(1, "jkhlgn"), (2, "jkhlgn"), (4, "jkhlgn"), (SHIFT, "jkhl"), (2 + SHIFT, "gn")]:
+            for key in keys:
                 self.press(page, key, modifiers)
-
-        self.assertEqual(self.seen(page), before)
+                self.assertEqual(self.seen(page), before, (key, modifiers))
 
     def test_with_a_diagram_enlarged_none_of_them_moves_the_page_under_it(self):
         page = self.open_on(self.WIDE_CODE)
@@ -2322,8 +2497,7 @@ class KeysTest(SketchCase):
         self.assertTrue(page.evaluate("!!$('.enlarged')"))
         before = self.seen(page)
 
-        for key in "jkhl":
-            self.press(page, key)
+        self.press_every_key(page)
 
         self.assertEqual(self.seen(page), before)
 
@@ -2336,10 +2510,9 @@ class KeysTest(SketchCase):
         page.evaluate("$$('input')[1].focus()")
         before = self.seen(page)
 
-        for key in "jkhl":
-            self.press(page, key)
+        self.press_every_key(page)
 
-        self.assertIn("jkhl", page.evaluate("$$('input')[1].value"))
+        self.assertIn("jkhlgnGN", page.evaluate("$$('input')[1].value"))
         self.assertEqual(self.seen(page), before)
 
     def test_typed_in_a_mockup_they_are_written_and_move_nothing(self):
@@ -2347,10 +2520,9 @@ class KeysTest(SketchCase):
         page.evaluate("$('iframe').contentWindow.focus(), $('iframe').contentDocument.getElementById('name').focus()")
         before = self.seen(page)[0]
 
-        for key in "jkhl":
-            self.press(page, key)
+        self.press_every_key(page)
 
-        self.assertEqual(self.in_frame(page, "document.getElementById('name').value"), "jkhl")
+        self.assertEqual(self.in_frame(page, "document.getElementById('name').value"), "jkhlgnGN")
         self.assertEqual(self.seen(page)[0], before)
 
 
@@ -2909,6 +3081,8 @@ class GoneTest(SketchCase):
 
         self.assertNotRegex(help, r"(?i)\bpills?\b")
         self.assertIn("j and k", help)
+        self.assertIn("g and G", help)
+        self.assertIn("n and N", help)
 
     def test_a_diagram_and_its_figure_are_drawn_clean(self):
         page = self.drawn(f"{FLOW}===\nmindmap\n  root((Report))\n    Prices\n")
