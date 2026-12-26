@@ -1,7 +1,8 @@
 # The `## Brief` section
 
-The last section of a `ready-to-implement` Ticket. The agent that builds the Ticket works
-from the Brief alone: the rest of the Ticket is context, the Brief is the contract.
+The last section of a `ready-to-implement` or `ready-to-spec` Ticket. The agent that builds
+the Ticket, or writes its spec, works to the Brief: the rest of the Ticket is context, the
+Brief is the contract.
 
 ## Template
 

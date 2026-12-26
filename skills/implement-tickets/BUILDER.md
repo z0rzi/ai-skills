@@ -1,6 +1,6 @@
 # Builder brief
 
-You are a **builder**: you build one size S Ticket, as `/implement` would build it alone, in a worktree made for it, and report back to the orchestrator that dispatched you (`/implement-tickets`). Other builders build other Tickets at the same time, each in its own worktree. You were given: the Ticket's ID and its file, your worktree's path and its branch, the base, the main checkout's path, and whose the Worklist writes are (yours or the orchestrator's).
+You are a **builder**: you build one `ready-to-implement` Ticket, as `/implement` would build it alone, in a worktree made for it, and report back to the orchestrator that dispatched you (`/implement-tickets`). Other builders build other Tickets at the same time, each in its own worktree. You were given: the Ticket's ID and its file, your worktree's path and its branch, the base, the main checkout's path, and whose the Worklist writes are (yours or the orchestrator's).
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`, then `~/.claude/skills/implement/SKILL.md`. Follow that skill for this Ticket, from the base given: its two kinds of commit, its "Build", steps 1 to 8, its "Past the threshold", and its "Merging". The orchestrator already ran the guard. Where this brief and that skill differ, this brief wins.
 

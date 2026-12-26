@@ -106,21 +106,20 @@ one the conversation holds. Three short parts:
   | a build (`/implement`, `/implement-spec`, `/implement-tickets`) | that skill's numbered steps not yet done, by number; for a Work folder, the Tasks it has not reported `done`; for a batch of Tickets, the Tickets it has not reported |
 
 - **The natural next step**: for a phase, the step of the default path that follows it
-  (brainstorm, `/to-ticket`, grilling, `/to-spec`, `/implement-spec`, End gates, the
-  user's approval; small agreed work goes from the grilling straight to `/implement`);
-  for a Ticket filed here, the Next it was filed with; otherwise where the conversation
-  leads.
+  (brainstorm, `/to-ticket`, grilling, `/to-spec`, `/implement-spec`, End gates, the user's
+  approval; a grilling that ends on `ready-to-implement`, or on agreed work that needs no
+  spec, goes straight to `/implement`); for a Ticket filed here, the Next it was filed with;
+  otherwise where the conversation leads.
 
 The last line is the skill that next step calls for; while a running phase has something
 left, that phase's own skill, with what is left as the reason. A build that reported and
 awaits the user's approval has that left: its skill runs the Close-out on approval. A
-brainstorm is the user's to end, and its wrap-up can be cut into Tickets at any point,
-each Still open point keeping its mark for the Ticket's next session: the last line is
-`/to-ticket` (`/grill` in a repo with no Tracker), with carrying on named above it as an
-option. Work from
-a Ticket passes its ID on: `/brainstorm T-<id>`. With no skill to name: `/what-now`, for the
-Worklist in a new conversation. A running phase stays open: the user's next message
-continues it, so a last line naming it says to carry on.
+brainstorm is the user's to end, and its wrap-up can be filed at any point, as one Ticket
+per feature, each Still open point keeping its mark for the Ticket's next session: the last
+line is `/to-ticket` (`/grill` in a repo with no Tracker), with carrying on named above it
+as an option. Work from a Ticket passes its ID on: `/brainstorm T-<id>`. With no skill to
+name: `/what-now`, for the Worklist in a new conversation. A running phase stays open: the
+user's next message continues it, so a last line naming it says to carry on.
 
 Done when the three parts are given, everything left is named, a running
 phase's list in full, and the reply ends on the last line.

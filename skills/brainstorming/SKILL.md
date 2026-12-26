@@ -87,7 +87,7 @@ The user reads Still open to choose: keep talking about some of it, answer it wi
 or leave it for the grilling. If they keep talking, the brainstorm continues.
 
 Write no file, no spec and no code unless asked. When the discussion points toward work,
-end on `/to-ticket`, and stop: it cuts the brainstorm into Tickets, one per subject, each
-then grilled on its own with `/grill T-<id>`. In a repo with no Tracker (no
+end on `/to-ticket`, and stop: it files the brainstorm as one Ticket per feature, however
+wide, which `/grill T-<id>` then settles. In a repo with no Tracker (no
 `docs/agents/ticket-tracker.md`), end on `/grill` instead, which grills the wrap-up in
 this session. A pure discussion ends on the wrap-up.

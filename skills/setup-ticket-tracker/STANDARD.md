@@ -11,10 +11,13 @@ a Task, run `tickets check`, fix what it reports, and commit the files by
 
 ## Words
 
-- **Ticket**: something that waits to be dealt with: a bug, a wish, an idea, a question. It
-  stays in the Tracker until it is done or rejected.
+- **Ticket**: something that waits to be dealt with: a bug, a wish, an idea, a question. It is
+  one coherent piece that can be decided in one go, and stays in the Tracker until it is done
+  or rejected.
 - **Task**: one unit of work an agent builds, cut from a spec. It belongs to a Work folder and
   never enters the Tracker.
+- **Map**: the list of a feature's aspects, each with its state, that a grilling keeps so that
+  none is skipped.
 - **Area**: a stable part of the product that Tickets are filed under.
 - **Tracker**: all the Tickets of a project.
 - **Work folder**: the spec, plan and Tasks of one piece of work, kept together while that work
@@ -41,7 +44,7 @@ docs/
   specs-archives/
     YYYY-MM-DD-<slug>.md             the spec of work that was closed or abandoned
   brainstorms/
-    YYYY-MM-DD-<slug>.md             a brainstorm's wrap-up, cut into Tickets
+    YYYY-MM-DD-<slug>.md             a brainstorm's wrap-up, filed as one Ticket per feature
 ```
 
 - A Ticket is filed under one Area and never moves when its state changes. A Ticket touching
@@ -139,7 +142,6 @@ is written `[a, b]`, or one `- item` per line under the key.
 ```markdown
 ---
 category: bug            # bug | enhancement | refactor | docs | tests | idea
-size: S                  # S | M | L, empty when unknown
 triage: needs-triage     # never empty
 priority:                # now | next | later, empty until triaged
 origin: agent            # owner | agent
@@ -184,7 +186,8 @@ No other field is allowed. `category`, `triage`, `origin` and `filed` are never 
 | `needs-investigation` | the problem is not understood: an agent must dig first | |
 | `needs-human` | blocked on something only the user can provide or do | `## Waiting on` |
 | `needs-grilling` | the how is undecided: a session with the user is next | `## Open decisions` |
-| `ready-to-implement` | all the information is there | `## Brief`, with an acceptance-criteria checklist |
+| `ready-to-implement` | all the information is there, and it is built with no spec | `## Brief`, with an acceptance-criteria checklist |
+| `ready-to-spec` | all the information is there, and its spec is written next | `## Brief`, with an acceptance-criteria checklist |
 | `rejected` | will not be done | `## Rejected`, one line of reason |
 
 The required section is the last `## ` section of the file and is not empty. An acceptance
@@ -202,7 +205,32 @@ The first when its answer could still reshape the approach, the second for a pre
 decision inside it. The marks choose the Ticket's next session, `/brainstorm` or
 `/grill` (`tickets table --help`, the ladder).
 
-A **built Ticket** is a size S Ticket `/implement` or `/implement-tickets` built and
+A Ticket may hold one `## Map` section, its [Map](#words): numbered lines, each ending, after
+a colon, on its state, word for word:
+
+```
+## Map
+
+1. Which languages, and the default one: decided
+2. Text coming from the backend: open
+3. Right-to-left layout: out of scope
+4. Existing data to migrate: not applicable, because no text is stored yet
+5. How translators get new strings: moved to T-52
+```
+
+| State | The aspect |
+| --- | --- |
+| `open` | still has something to decide |
+| `decided` | is settled |
+| `out of scope` | is left out of this work |
+| `not applicable, because <reason>` | does not arise here |
+| `moved to T-<id>` | is handled in that Ticket |
+
+The Map sits above the label's required section, which stays last: above
+`## Open decisions`, then above `## Brief`. A `ready-to-spec` or `ready-to-implement`
+Ticket has no line `open`. A Ticket with no Map is valid under any label.
+
+A **built Ticket** is a Ticket `/implement` or `/implement-tickets` built and
 reported, awaiting the user's approval: label `needs-human`, its `## Brief` kept, and its
 `## Waiting on`, last, holding the **approval line**:
 
@@ -219,15 +247,6 @@ untouched and gives the user its row from `tickets table T-<id>`: built, it awai
 approval, and its Next, `/implement T-<id>`, takes that approval or a rejection of the build.
 A Ticket found to repeat it is rejected naming it, and nothing of that Ticket moves into the
 built one, whose Brief stays the one built.
-
-### Size
-
-- **S**: one Task, no spec needed.
-- **M**: needs a spec, with any number of Tasks. One coherent piece that can be decided in one
-  go.
-- **L**: cannot be specced yet. It is split into Tickets or sent to grilling.
-
-`ready-to-implement` requires S or M.
 
 ### Priority and category
 

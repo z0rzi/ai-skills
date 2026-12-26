@@ -1,11 +1,11 @@
 ---
 name: implement-tickets
-description: "Build several unrelated size S Tickets at once, each as /implement would build it alone: one subagent per Ticket, in its own worktree, on a branch named after its ID, deciding on its own. Each ends as a built Ticket awaiting the user's approval on its own."
+description: "Build several unrelated `ready-to-implement` Tickets at once, each as /implement would build it alone: one subagent per Ticket, in its own worktree, on a branch named after its ID, deciding on its own. Each ends as a built Ticket awaiting the user's approval on its own."
 argument-hint: "T-<id> [T-<id> ...]"
 disable-model-invocation: true
 ---
 
-You are the **orchestrator** of a batch: several unrelated size S Tickets, each built as `/implement` would build it alone, all at once. You build nothing yourself: each Ticket goes to a **builder** subagent working in its own worktree, on its own branch, and you verify what comes back. The user gave one command and expects the run to go to its end without them: ask for forgiveness, not permission. The run ends on one report, each build a built Ticket on its own branch: approving, merging and pushing belong to the user, Ticket by Ticket.
+You are the **orchestrator** of a batch: several unrelated `ready-to-implement` Tickets, each built as `/implement` would build it alone, all at once. You build nothing yourself: each Ticket goes to a **builder** subagent working in its own worktree, on its own branch, and you verify what comes back. The user gave one command and expects the run to go to its end without them: ask for forgiveness, not permission. The run ends on one report, each build a built Ticket on its own branch: approving, merging and pushing belong to the user, Ticket by Ticket.
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used here (Ticket, built Ticket, approval line, End gate, Close-out, project part, Worklist repo, the commit rule). The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. How one Ticket is built, closed or sent back is `~/.claude/skills/implement/SKILL.md`'s: this skill points to its sections by name.
 
@@ -22,7 +22,7 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
 - **Main checkout**: the worktree the command was given in. It stays on its branch all through the run, and no build commits there.
 - **Base**: the tip of the main checkout's branch when the command was given. Every build starts from it.
 - **Worklist writes**: every edit to a Ticket's file, each committed by the commit rule from that Ticket's worktree (`git -C <worktree>/docs ...`). With one repo they land on the Ticket's branch: its builder makes those of its build (the built Ticket, the note past the threshold), and you make the others while it waits. With separate repos every worktree's `docs` reaches the one Worklist repo: you make them all, one at a time, and builders make none.
-- **Ticket note**: a dated line in the Ticket's file, above `## Brief`, committed as a Worklist write.
+- **Ticket note**: a dated line in the Ticket's file, above `## Brief`, and above `## Map` when it has one, committed as a Worklist write.
 - **Outcome**: where each Ticket given stands at the end of the run, one of:
   - **built**: verified, a built Ticket on its branch;
   - **skipped**: not for this skill, by the guard; nothing was made for it;
@@ -89,7 +89,7 @@ Take each builder as it comes back, while the others run. It comes back with one
 - **A question that is a decision**: take it yourself, as [Decisions](#decisions) says. Then resume the same builder with the answer; when it can no longer be reached, dispatch a fresh one with the same pointers plus the commits already on its branch.
 - **Something only the user has, or an action that is theirs**: put it to the user as the builder worded it. The Ticket is held; the others carry on. When the user answers, write the answer as a Ticket note, then resume the builder, or dispatch a fresh one, as for a decision.
 - **The Ticket not buildable as its Brief says**, or a worktree not as step 3 left it: the Ticket is failed, with the builder's words.
-- **Past the diff threshold**: the builder followed `/implement`'s "Past the threshold" (its `size` set to `M`, the note, the commits kept). With separate repos it reported the count and what turned out bigger, and that edit to the Ticket is yours, as a Worklist write. The Ticket is failed: past the diff threshold, next `/to-spec`.
+- **Past the diff threshold**: the builder followed `/implement`'s "Past the threshold" (its label set to `ready-to-spec`, the note, the commits kept). With separate repos it reported the count and what turned out bigger, and that edit to the Ticket is yours, as a Worklist write. The Ticket is failed: past the diff threshold, next `/to-spec T-<id>`.
 - **Built**: verify it, below.
 
 **Verify**, yourself, in the Ticket's worktree, without taking the report on trust:

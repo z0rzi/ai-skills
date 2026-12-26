@@ -35,7 +35,6 @@ def ticket(key=1, fields=None, body="", title=None):
     """
     values = {
         "category": "bug",
-        "size": "S",
         "triage": "needs-triage",
         "priority": "",
         "origin": "agent",
@@ -49,6 +48,7 @@ def ticket(key=1, fields=None, body="", title=None):
 
 
 READY = {"triage": "ready-to-implement", "priority": "next"}
+TO_SPEC = {**READY, "triage": "ready-to-spec"}
 BRIEF = "\n## Brief\n\nMake it stay.\n\n- [ ] the position survives a restart\n"
 
 
@@ -211,7 +211,7 @@ class NewTest(TrackerCase):
         self.assertIn("category: enhancement", frontmatter)
         self.assertIn("origin: owner", frontmatter)
         self.assertIn(f"filed: {datetime.date.today().isoformat()}", frontmatter)
-        self.assertIn("size:", frontmatter)
+        self.assertNotIn("size", [line.split(":")[0] for line in frontmatter])
         self.assertIn("priority:", frontmatter)
         self.assertIn("blocked_by: []", frontmatter)
 
@@ -436,9 +436,9 @@ class CheckTicketTest(CheckCase):
         self.assertConforms()
 
     def test_a_list_where_one_value_is_expected(self):
-        for field in ["triage", "size", "category", "filed"]:
+        for field in ["triage", "priority", "category", "filed"]:
             with self.subTest(field=field):
-                self.write(self.PATH, ticket(1, {field: "[rejected, S]"}))
+                self.write(self.PATH, ticket(1, {field: "[rejected, now]"}))
                 self.assertViolation(self.PATH, f"`{field}`")
 
     def test_a_file_that_is_not_utf8(self):
@@ -449,7 +449,7 @@ class CheckTicketTest(CheckCase):
         self.assertViolation(self.PATH, "UTF-8")
 
     def test_a_comment_after_a_value_holding_an_apostrophe(self):
-        self.write(self.PATH, ticket(1, {"from": "don't-know", "size": "S  # it's small"}))
+        self.write(self.PATH, ticket(1, {"from": "don't-know", "priority": "now  # it's urgent"}))
 
         self.assertConforms()
 
@@ -466,28 +466,27 @@ class CheckTicketTest(CheckCase):
 
     def test_a_worklist_using_every_label_conforms(self):
         self.write(self.PATH, ticket(1))
-        self.write(
-            "docs/tickets/map/T-2-b.md", ticket(2, {"triage": "needs-investigation", "size": ""})
-        )
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, {"triage": "needs-investigation"}))
         self.write(
             "docs/tickets/map/T-3-c.md",
             ticket(3, {"triage": "needs-human"}, "\n## Waiting on\n\nThe API key.\n"),
         )
         self.write(
             "docs/tickets/recording/T-4-d.md",
-            ticket(4, {"triage": "needs-grilling", "size": "L"}, "\n## Open decisions\n\n- which?\n"),
+            ticket(4, {"triage": "needs-grilling"}, "\n## Open decisions\n\n- which?\n"),
         )
         self.write("docs/tickets/recording/T-5-e.md", ticket(5, READY, BRIEF))
         self.write(
             "docs/tickets/recording/T-6-f.md",
             ticket(6, {"triage": "rejected"}, "\n## Rejected\n\nDuplicate of T-5.\n"),
         )
+        self.write("docs/tickets/recording/T-7-g.md", ticket(7, TO_SPEC, BRIEF))
 
         self.assertConforms()
 
     def test_reports_one_line_per_violation(self):
         self.write(self.PATH, ticket(1, {"category": "feature", "origin": "robot"}))
-        self.write("docs/tickets/map/T-2-b.md", ticket(2, {"size": "XL"}))
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, {"priority": "urgent"}))
 
         result = self.tickets("check")
 
@@ -504,10 +503,9 @@ class CheckTicketTest(CheckCase):
     def test_field_values(self):
         cases = [
             ("category", "idea", "feature"),
-            ("size", "", "XL"),
-            ("size", "M", "s"),
             ("triage", "needs-investigation", "ready"),
             ("priority", "now", "urgent"),
+            ("priority", "", "Now"),
             ("origin", "owner", "robot"),
             ("filed", "2026-02-28", "2026-02-30"),
             ("filed", "2026-11-02", "yesterday"),
@@ -540,7 +538,7 @@ class CheckTicketTest(CheckCase):
         self.assertViolation(self.PATH, "`triage` is empty")
 
     def test_a_comment_after_a_value_is_not_part_of_it(self):
-        self.write(self.PATH, ticket(1, {"size": "S                  # S | M | L"}))
+        self.write(self.PATH, ticket(1, {"priority": "now                # now | next | later"}))
 
         self.assertConforms()
 
@@ -557,6 +555,7 @@ class CheckTicketTest(CheckCase):
             ("needs-grilling", "Open decisions", "\n- which?\n"),
             ("rejected", "Rejected", "\nDuplicate of T-5.\n"),
             ("ready-to-implement", "Brief", "\n- [ ] it stays\n"),
+            ("ready-to-spec", "Brief", "\n- [ ] it stays\n"),
         ]
         for label, section, content in cases:
             fields = {"triage": label}
@@ -579,25 +578,21 @@ class CheckTicketTest(CheckCase):
 
         self.assertConforms()
 
-    def test_ready_to_implement_needs_size_s_or_m(self):
-        for size in ["S", "M"]:
-            with self.subTest(size=size):
-                self.write(self.PATH, ticket(1, {**READY, "size": size}, BRIEF))
+    def test_a_ready_ticket_needs_an_acceptance_criterion(self):
+        for fields in [READY, TO_SPEC]:
+            with self.subTest(fields["triage"]):
+                self.write(
+                    self.PATH, ticket(1, fields, "\n## Brief\n\nMake it stay.\n\n- [x] it stays\n")
+                )
                 self.assertConforms()
-        for size in ["L", ""]:
-            with self.subTest(size=size):
-                self.write(self.PATH, ticket(1, {**READY, "size": size}, BRIEF))
-                self.assertViolation(self.PATH, "size S or M")
 
-    def test_ready_to_implement_needs_an_acceptance_criterion(self):
-        self.write(self.PATH, ticket(1, READY, "\n## Brief\n\nMake it stay.\n\n- [x] it stays\n"))
-        self.assertConforms()
+                self.write(self.PATH, ticket(1, fields, "\n## Brief\n\nMake it stay.\n\n- somehow\n"))
+                self.assertViolation(self.PATH, "acceptance criterion")
 
-        self.write(self.PATH, ticket(1, READY, "\n## Brief\n\nMake it stay.\n\n- somehow\n"))
-        self.assertViolation(self.PATH, "acceptance criterion")
-
-        self.write(self.PATH, ticket(1, READY, "\n- [ ] too early\n\n## Brief\n\nMake it stay.\n"))
-        self.assertViolation(self.PATH, "acceptance criterion")
+                self.write(
+                    self.PATH, ticket(1, fields, "\n- [ ] too early\n\n## Brief\n\nMake it stay.\n")
+                )
+                self.assertViolation(self.PATH, "acceptance criterion")
 
     def test_ids_are_unique(self):
         self.write(self.PATH, ticket(1))
@@ -744,6 +739,130 @@ class CheckTicketTest(CheckCase):
         self.assertViolation(
             "docs/tickets/recording/T-ivi8-b.md", "T-ivi8 is also docs/tickets/map/T-ivi8-a.md"
         )
+
+
+class CheckMapTest(CheckCase):
+    """The `## Map` section of a Ticket: the aspects of a feature, each line ending on its state."""
+
+    PATH = "docs/tickets/map/T-1-the-map-loses-its-position.md"
+    DECISIONS = "\n## Open decisions\n\n- which?\n"
+    # A Map holding every state but `open`.
+    SETTLED = (
+        "\n## Map\n\n"
+        "1. Which languages: decided\n"
+        "2. Right-to-left: out of scope\n"
+        "3. Old data: not applicable, because nothing is stored: it is all drawn\n"
+        "4. How translators get new strings: moved to T-52\n"
+        "5. A word drawn: moved to T-ivi8\n"
+    )
+
+    def test_a_ready_ticket_has_no_open_line(self):
+        for fields in [READY, TO_SPEC]:
+            with self.subTest(fields["triage"]):
+                self.write(self.PATH, ticket(1, fields, self.SETTLED + BRIEF))
+                self.assertConforms()
+
+                self.write(self.PATH, ticket(1, fields, self.SETTLED + "6. Tests: open\n" + BRIEF))
+                self.assertViolation(self.PATH, "`6. Tests: open`")
+
+    def test_each_open_line_is_reported(self):
+        lines = "6. Tests: open\n7. Docs: decided\n8. Errors: open\n"
+        self.write(self.PATH, ticket(1, TO_SPEC, self.SETTLED + lines + BRIEF))
+
+        result = self.tickets("check")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stdout.splitlines()), 2, result.stdout)
+        self.assertIn("`6. Tests: open`", result.stdout)
+        self.assertIn("`8. Errors: open`", result.stdout)
+
+    def test_a_line_wrapped_in_the_file_is_one_line(self):
+        wrapped = "6. Text coming from the backend, emails\n   and push messages: open\n"
+        self.write(self.PATH, ticket(1, READY, self.SETTLED + wrapped + BRIEF))
+
+        self.assertViolation(
+            self.PATH, "`6. Text coming from the backend, emails and push messages: open`"
+        )
+
+    def test_a_reason_ending_on_open_leaves_the_line_open(self):
+        line = "6. Tests: not applicable, because: open\n"
+        self.write(self.PATH, ticket(1, READY, self.SETTLED + line + BRIEF))
+
+        self.assertViolation(self.PATH, "`6. Tests:")
+
+    def test_a_ticket_still_to_grill_may_have_open_lines(self):
+        body = self.SETTLED + "6. Tests: open\n" + self.DECISIONS
+        self.write(self.PATH, ticket(1, {"triage": "needs-grilling"}, body))
+
+        self.assertConforms()
+
+    def test_a_line_ends_on_a_known_state_under_any_label(self):
+        labels = [
+            ({"triage": "needs-triage"}, ""),
+            ({"triage": "needs-investigation"}, ""),
+            ({"triage": "needs-human"}, "\n## Waiting on\n\nThe API key.\n"),
+            ({"triage": "needs-grilling"}, self.DECISIONS),
+            (READY, BRIEF),
+            (TO_SPEC, BRIEF),
+            ({"triage": "rejected"}, "\n## Rejected\n\nDuplicate of T-5.\n"),
+        ]
+        for fields, section in labels:
+            with self.subTest(fields["triage"]):
+                self.write(self.PATH, ticket(1, fields, self.SETTLED + section))
+                self.assertConforms()
+
+                self.write(self.PATH, ticket(1, fields, self.SETTLED + "6. Tests: later\n" + section))
+                self.assertViolation(self.PATH, "`6. Tests: later`")
+
+    def test_what_is_no_state(self):
+        for end in [
+            "",
+            ":",
+            " open",
+            ": opened",
+            ": decided, mostly",
+            ": not applicable",
+            ": not applicable, because",
+            ": moved",
+            ": moved to another Ticket",
+            ": moved to T-",
+        ]:
+            with self.subTest(end):
+                body = self.SETTLED + f"6. Tests{end}\n" + self.DECISIONS
+                self.write(self.PATH, ticket(1, {"triage": "needs-grilling"}, body))
+                self.assertViolation(self.PATH, f"`6. Tests{end}`")
+
+    def test_a_map_inside_a_code_block_is_no_map(self):
+        body = "\n```\n## Map\n1. Tests: open\n2. Docs: later\n```\n" + BRIEF
+        self.write(self.PATH, ticket(1, READY, body))
+
+        self.assertConforms()
+
+    def test_a_bullet_in_the_map_is_reported_under_any_label(self):
+        for fields, section in [(TO_SPEC, BRIEF), ({"triage": "needs-grilling"}, self.DECISIONS)]:
+            for bullet in ["- Errors: open", "* Errors: decided", "  + Errors"]:
+                with self.subTest(fields["triage"], bullet=bullet):
+                    self.write(self.PATH, ticket(1, fields, self.SETTLED + bullet + "\n" + section))
+                    self.assertViolation(self.PATH, f"`{bullet.strip()}`")
+
+    def test_a_paragraph_in_the_map_is_allowed(self):
+        body = "\n## Map\n\nValidated by the user.\n\n1. Tests: decided\n\nNothing else.\n"
+        self.write(self.PATH, ticket(1, TO_SPEC, body + BRIEF))
+
+        self.assertConforms()
+
+    def test_a_second_map_is_reported(self):
+        self.write(self.PATH, ticket(1, TO_SPEC, self.SETTLED + self.SETTLED + BRIEF))
+
+        self.assertViolation(self.PATH, "2 `## Map` sections")
+
+    def test_the_labels_section_stays_last_below_the_map(self):
+        fields = {"triage": "needs-grilling"}
+        self.write(self.PATH, ticket(1, fields, self.SETTLED + self.DECISIONS))
+        self.assertConforms()
+
+        self.write(self.PATH, ticket(1, fields, self.DECISIONS + self.SETTLED))
+        self.assertViolation(self.PATH, "`## Open decisions`")
 
 
 class CheckProjectPartTest(CheckCase):
@@ -988,19 +1107,26 @@ class TableCase(TrackerCase):
         return lines
 
     def flags(self, ticket_id="T-1"):
-        return self.rows()[ticket_id][5]
+        return self.rows()[ticket_id][4]
 
     def next_skill(self, first_cell):
         return self.rows()[first_cell][-1]
 
 
 class TableTicketTest(TableCase):
-    def test_a_ticket_row_shows_its_id_title_label_size_and_priority(self):
-        self.write(self.TICKET, ticket(1, {**READY, "size": "M"}, BRIEF))
+    def test_a_ticket_row_shows_its_id_title_label_and_priority(self):
+        self.write(self.TICKET, ticket(1, READY, BRIEF))
 
         self.assertEqual(
-            self.rows()["T-1"][:5],
-            ["T-1", "the map loses its position", "ready-to-implement", "M", "next"],
+            self.rows()["T-1"][:4],
+            ["T-1", "the map loses its position", "ready-to-implement", "next"],
+        )
+
+    def test_the_columns_of_the_tickets(self):
+        self.write(self.TICKET, ticket(1))
+
+        self.assertEqual(
+            self.rows()["ID"], ["ID", "Title", "Label", "Priority", "Flags", "Next"]
         )
 
     def test_a_rejected_ticket_is_not_listed(self):
@@ -1048,14 +1174,13 @@ class TableTicketTest(TableCase):
                 "T-ivi8",
                 "the map loses its position",
                 "ready-to-implement",
-                "S",
                 "next",
                 "blocked by T-38",
                 "/implement T-ivi8",
             ],
         )
-        self.assertEqual(rows["T-38"][5], "blocked by T-kal3")
-        self.assertEqual(rows["T-kal3"][5], "in progress in last-camera")
+        self.assertEqual(rows["T-38"][4], "blocked by T-kal3")
+        self.assertEqual(rows["T-kal3"][4], "in progress in last-camera")
         self.assertEqual(rows["last-camera"][4], "T-kal3")
 
     def test_tickets_of_one_priority_come_oldest_filed_first(self):
@@ -1169,11 +1294,9 @@ class TableTicketTest(TableCase):
         self.assertNotIn("##", self.table("T-3"))
 
     def test_a_field_holding_a_list_is_shown_as_a_state_for_check(self):
-        self.write(self.TICKET, ticket(1, {**READY, "size": "[S]", "priority": "[now]"}, BRIEF))
+        self.write(self.TICKET, ticket(1, {"triage": "[ready-to-implement]", "priority": "[now]"}, BRIEF))
 
-        self.assertEqual(
-            self.rows()["T-1"][2:], ["ready-to-implement", "-", "-", "-", "`tickets check`"]
-        )
+        self.assertEqual(self.rows()["T-1"][2:], ["-", "-", "-", "`tickets check`"])
 
     def test_given_an_id_that_is_no_ticket_it_stops(self):
         self.write(self.TICKET, ticket(1))
@@ -1222,15 +1345,15 @@ class TableLadderTest(TableCase):
 
         self.assertEqual(self.next_skill("T-1"), "/grill T-1")
 
-    def test_ready_to_implement_size_s_goes_to_implement_with_its_id(self):
-        self.write(self.TICKET, ticket(1, {**READY, "size": "S"}, BRIEF))
+    def test_ready_to_implement_goes_to_implement_with_its_id(self):
+        self.write(self.TICKET, ticket(1, READY, BRIEF))
 
         self.assertEqual(self.next_skill("T-1"), "/implement T-1")
 
-    def test_ready_to_implement_size_m_goes_to_to_spec(self):
-        self.write(self.TICKET, ticket(1, {**READY, "size": "M"}, BRIEF))
+    def test_ready_to_spec_goes_to_to_spec_with_its_id(self):
+        self.write(self.TICKET, ticket(1, TO_SPEC, BRIEF))
 
-        self.assertEqual(self.next_skill("T-1"), "/to-spec")
+        self.assertEqual(self.next_skill("T-1"), "/to-spec T-1")
 
     def test_a_work_folder_with_a_spec_and_no_tasks_goes_back_to_to_spec(self):
         self.write(self.SPEC, SPEC)
@@ -1464,9 +1587,16 @@ class NextCase(TableCase):
         """The line recommends that command, and gives a reason."""
         self.assertRegex(self.next_line(*ids), rf"^Next: {command}: \S")
 
-    def ready(self, key, priority="next", size="S", **fields):
-        values = {"triage": "ready-to-implement", "priority": priority, "size": size, **fields}
+    def ready(self, key, priority="next", **fields):
+        values = {**READY, "priority": priority, **fields}
         self.write(f"docs/tickets/map/T-{key}-x.md", ticket(key, values, BRIEF))
+
+    def to_spec(self, key, priority="next", **fields):
+        self.ready(key, priority, triage="ready-to-spec", **fields)
+
+    def off_ladder(self, key, priority="next", **fields):
+        """A Ticket whose label the standard does not know."""
+        self.ready(key, priority, triage="ready", **fields)
 
     def waiting(self, key, **fields):
         values = {"triage": "needs-human", **fields}
@@ -1572,40 +1702,43 @@ class NextTest(NextCase):
 
         self.assert_next("/implement-spec a-open")
 
-    def test_a_ready_ticket_of_size_s_goes_to_implement(self):
+    def test_a_ticket_ready_to_implement_goes_to_implement(self):
         self.ready(1, "now")
 
         self.assertEqual(
             self.next_line(),
-            "Next: /implement T-1: T-1 is `ready-to-implement`, size S, priority `now`, "
+            "Next: /implement T-1: T-1 is `ready-to-implement`, priority `now`, "
             "with no flag",
         )
 
-    def test_a_ready_ticket_of_size_m_goes_to_to_spec_with_its_id(self):
-        self.ready(1, size="M")
+    def test_a_ticket_ready_to_spec_goes_to_to_spec_with_its_id(self):
+        self.to_spec(1)
 
-        self.assert_next("/to-spec T-1")
+        self.assertEqual(
+            self.next_line(),
+            "Next: /to-spec T-1: T-1 is `ready-to-spec`, priority `next`, with no flag",
+        )
 
     def test_a_ticket_to_investigate_goes_to_triage(self):
-        self.write(self.TICKET, ticket(1, {"triage": "needs-investigation", "size": ""}))
+        self.write(self.TICKET, ticket(1, {"triage": "needs-investigation"}))
 
         self.assertEqual(
             self.next_line(), "Next: /triage T-1: T-1 is `needs-investigation`, with no flag"
         )
 
     def test_a_ticket_to_grill_goes_to_grill(self):
-        fields = {"triage": "needs-grilling", "size": "L", "priority": "later"}
+        fields = {"triage": "needs-grilling", "priority": "later"}
         body = "\n## Open decisions\n\n- Where?: *fine for grilling*\n"
         self.write(self.TICKET, ticket(1, fields, body))
 
         self.assertEqual(
             self.next_line(),
-            "Next: /grill T-1: T-1 is `needs-grilling`, size L, priority `later`, "
+            "Next: /grill T-1: T-1 is `needs-grilling`, priority `later`, "
             "with no flag",
         )
 
     def test_a_ticket_with_a_point_worth_more_brainstorming_goes_to_brainstorm(self):
-        fields = {"triage": "needs-grilling", "size": "L", "priority": "later"}
+        fields = {"triage": "needs-grilling", "priority": "later"}
         body = (
             "\n## Open decisions\n\n- Where?: *fine for grilling*\n"
             "- Is a map the right tool at all?: *Worth more brainstorming*.\n"
@@ -1614,7 +1747,7 @@ class NextTest(NextCase):
 
         self.assertEqual(
             self.next_line(),
-            "Next: /brainstorm T-1: T-1 is `needs-grilling`, size L, priority `later`, "
+            "Next: /brainstorm T-1: T-1 is `needs-grilling`, priority `later`, "
             "with no flag, and a point is worth more brainstorming",
         )
 
@@ -1643,7 +1776,7 @@ class NextTest(NextCase):
 
     def test_tickets_of_one_priority_come_in_the_tables_order(self):
         self.ready(7, "now")
-        self.ready(4, "now", size="M")
+        self.to_spec(4, "now")
 
         self.assert_next("/to-spec T-4")
 
@@ -1680,7 +1813,7 @@ class NextTest(NextCase):
         self.assert_next("/implement T-2")
 
     def test_a_ticket_off_the_ladder_goes_to_triage(self):
-        self.ready(1, size="L")
+        self.off_ladder(1)
         self.waiting(2)
 
         self.assertEqual(
@@ -1689,14 +1822,14 @@ class NextTest(NextCase):
         )
 
     def test_a_ticket_with_a_skill_comes_before_one_off_the_ladder(self):
-        self.ready(1, "now", size="L")
+        self.off_ladder(1, "now")
         self.ready(2, "later")
 
         self.assert_next("/implement T-2")
 
     def test_tickets_off_the_ladder_come_in_the_tables_order(self):
-        self.ready(1, "later", size="L")
-        self.ready(2, "now", size="L")
+        self.off_ladder(1, "later")
+        self.off_ladder(2, "now")
 
         self.assert_next("/triage T-2")
 
@@ -1710,7 +1843,7 @@ class NextTest(NextCase):
         )
 
     def test_a_work_folder_comes_before_a_ticket_off_the_ladder(self):
-        self.ready(1, "now", size="L")
+        self.off_ladder(1, "now")
         self.folder("last-camera")
 
         self.assert_next("/to-spec last-camera")
@@ -1859,7 +1992,7 @@ class NextForTicketsTest(NextCase):
 
         self.assertEqual(
             self.next_line("T-2"),
-            "Next: /implement T-2: T-2 is `ready-to-implement`, size S, priority `later`, "
+            "Next: /implement T-2: T-2 is `ready-to-implement`, priority `later`, "
             "with no flag",
         )
 
@@ -1906,11 +2039,11 @@ class NextForTicketsTest(NextCase):
     def test_a_blocked_ticket_stands_in_through_its_first_open_blocker(self):
         self.ready(1, "now", blocked_by="[T-9, T-3, T-2]")
         self.ready(2, "next")
-        self.ready(3, "later", size="M")
+        self.to_spec(3, "later")
 
         self.assertEqual(
             self.next_line("T-1"),
-            "Next: /to-spec T-3: T-1 is blocked by T-3: T-3 is `ready-to-implement`, size M, "
+            "Next: /to-spec T-3: T-1 is blocked by T-3: T-3 is `ready-to-spec`, "
             "priority `later`, with no flag",
         )
 
@@ -1922,7 +2055,7 @@ class NextForTicketsTest(NextCase):
         self.assertEqual(
             self.next_line("T-ivi8"),
             "Next: /implement T-kal3: T-ivi8 is blocked by T-38: T-38 is blocked by T-kal3: "
-            "T-kal3 is `ready-to-implement`, size S, priority `next`, with no flag",
+            "T-kal3 is `ready-to-implement`, priority `next`, with no flag",
         )
         self.assert_next("/implement T-kal3")
 
@@ -1940,7 +2073,7 @@ class NextForTicketsTest(NextCase):
         self.assert_next("/implement T-3", "T-1")
 
     def test_a_ticket_in_progress_stands_in_through_its_work_folder(self):
-        self.ready(1, size="M")
+        self.to_spec(1)
         self.folder("last-camera", "open", "done", closes="T-1")
 
         self.assertEqual(
@@ -1950,26 +2083,26 @@ class NextForTicketsTest(NextCase):
         )
 
     def test_a_ticket_off_the_ladder_goes_to_triage(self):
-        self.ready(1, size="L")
+        self.off_ladder(1)
         self.ready(2)
 
         self.assert_next("/triage T-1", "T-1")
 
     def test_a_ticket_with_a_skill_comes_before_one_off_the_ladder(self):
-        self.ready(1, "now", size="L")
+        self.off_ladder(1, "now")
         self.ready(2, "later")
 
         self.assert_next("/implement T-2", "T-1", "T-2")
 
     def test_of_several_tickets_off_the_ladder_the_first_in_the_tables_order_is_named(self):
-        self.ready(1, "later", size="L")
-        self.ready(2, "now", size="L")
+        self.off_ladder(1, "later")
+        self.off_ladder(2, "now")
 
         self.assert_next("/triage T-2", "T-1", "T-2")
 
     def test_a_ticket_blocked_by_one_off_the_ladder_goes_to_triage_of_the_blocker(self):
         self.ready(1, "now", blocked_by="[T-2]")
-        self.ready(2, size="L")
+        self.off_ladder(2)
         self.ready(3, "later")
 
         self.assert_next("/triage T-2", "T-1")
@@ -1983,7 +2116,7 @@ class NextForTicketsTest(NextCase):
         self.assert_next("/implement T-2", "T-1")
 
     def test_a_ticket_in_several_work_folders_stands_in_through_the_one_finishing_first(self):
-        self.ready(1, size="M")
+        self.to_spec(1)
         self.folder("a-empty", closes="T-1")
         self.folder("b-done", "done", closes="T-1")
         self.write("docs/work/c-broken/01-step.md", task(1))
@@ -2007,7 +2140,7 @@ class NextForTicketsTest(NextCase):
         self.assertEqual(
             self.next_line("T-1", "T-2"),
             "Next: /implement T-3: T-1 waits on the user, T-2 is rejected; on the whole "
-            "Worklist, T-3 is `ready-to-implement`, size S, priority `next`, with no flag",
+            "Worklist, T-3 is `ready-to-implement`, priority `next`, with no flag",
         )
 
     def test_a_stale_ticket_leads_to_no_skill(self):
@@ -2041,7 +2174,7 @@ class NextForTicketsTest(NextCase):
         )
 
     def test_a_ticket_in_a_work_folder_off_the_ladder_leads_to_no_skill(self):
-        self.ready(1, size="M")
+        self.to_spec(1)
         self.write(
             "docs/work/last-camera/spec.md", "---\ndate: 2026-11-20\ncloses: [T-1]\n---\n# Spec\n"
         )
@@ -2152,12 +2285,6 @@ class BuiltTicketTest(NextCase):
         self.folder("last-camera", "open")
 
         self.assert_next("/implement-spec last-camera")
-
-    def test_with_a_size_other_than_s_it_waits_on_the_user_like_any_other(self):
-        self.built(size="M")
-
-        self.assertEqual(self.next_skill("T-1"), "the user")
-        self.assertEqual(self.tickets("guard", "T-1").returncode, 1)
 
     def test_given_alone_it_leads_to_implement(self):
         self.built()
@@ -2776,7 +2903,7 @@ class GuardTest(TrackerCase):
         for word in words:
             self.assertIn(word, lines[0])
 
-    def test_passes_a_ready_s_ticket_and_prints_its_title(self):
+    def test_passes_a_ready_ticket_and_prints_its_title(self):
         result = self.guard()
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2839,11 +2966,10 @@ class GuardTest(TrackerCase):
 
         self.assertRefused(result, "T-1", "`needs-triage`", "`ready-to-implement`")
 
-    def test_refuses_a_size_that_is_not_s(self):
-        self.assertRefused(self.guard({"size": "M"}), "size M, not S")
+    def test_refuses_a_ticket_to_spec_naming_its_label(self):
+        result = self.guard(TO_SPEC)
 
-    def test_refuses_a_ticket_with_no_size(self):
-        self.assertRefused(self.guard({"size": ""}), "no size")
+        self.assertRefused(result, "T-1 is `ready-to-spec`, not `ready-to-implement`")
 
     def test_refuses_a_ticket_blocked_by_an_open_ticket(self):
         self.write("docs/tickets/recording/T-2-other.md", ticket(2))
@@ -2865,12 +2991,12 @@ class GuardTest(TrackerCase):
     def test_says_every_reason_at_once(self):
         self.write("docs/tickets/recording/T-2-other.md", ticket(2))
 
-        result = self.guard({"triage": "needs-triage", "size": "L", "blocked_by": "[T-2]"}, "")
+        result = self.guard({"triage": "needs-triage", "blocked_by": "[T-2]"}, "")
 
         self.assertEqual(result.returncode, 1)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 4, result.stdout)
-        for line, word in zip(lines, ["`needs-triage`", "size L", "blocked by T-2", "criterion"]):
+        self.assertEqual(len(lines), 3, result.stdout)
+        for line, word in zip(lines, ["`needs-triage`", "blocked by T-2", "criterion"]):
             self.assertIn(word, line)
 
     def test_refuses_a_rejected_ticket(self):
@@ -3548,6 +3674,197 @@ class SearchTest(TrackerCase):
         self.assertEqual(self.tickets("search").returncode, 2)
 
 
+class UpgradeCase(TrackerCase):
+    """A Tracker from when every Ticket held a `size` field."""
+
+    TICKET = "docs/tickets/map/T-1-the-map-loses-its-position.md"
+
+    def contents(self):
+        """The bytes of every file under `docs/`, by path."""
+        files = (path for path in (self.repo / "docs").rglob("*") if path.is_file())
+        return {path.relative_to(self.repo).as_posix(): path.read_bytes() for path in files}
+
+
+class UpgradeTest(UpgradeCase):
+    """`upgrade`: takes the `size` field out of a Tracker, once."""
+
+    def upgrade(self, code=0):
+        result = self.tickets("upgrade")
+        self.assertEqual((result.returncode, result.stderr), (code, ""), result.stdout)
+        return result.stdout
+
+    def test_takes_the_size_out_of_every_ticket_and_keeps_its_label(self):
+        waiting = "\n## Waiting on\n\nA key.\n"
+        decisions = "\n## Open decisions\n\n- which?\n"
+        rejected = "\n## Rejected\n\nNo.\n"
+        cases = [
+            ("needs-triage", "", ""),
+            ("needs-investigation", "M", ""),
+            ("needs-human", "M", waiting),
+            ("needs-grilling", "L", decisions),
+            ("ready-to-implement", "S", BRIEF),
+            ("rejected", "M", rejected),
+        ]
+        for key, (label, size, body) in enumerate(cases, 1):
+            text = ticket(key, {"triage": label, "size": size}, body)
+            self.write(f"docs/tickets/map/T-{key}-x.md", text)
+
+        output = self.upgrade()
+
+        for key, (label, _, body) in enumerate(cases, 1):
+            with self.subTest(label):
+                text = (self.repo / f"docs/tickets/map/T-{key}-x.md").read_text()
+                self.assertEqual(text, ticket(key, {"triage": label}, body))
+        self.assertEqual(
+            output,
+            "6 Tickets: `size` removed\n"
+            "0 of them, `ready-to-implement` with M: now `ready-to-spec`\n",
+        )
+        self.assertEqual(self.tickets("check").returncode, 0)
+
+    def test_a_ticket_ready_to_implement_with_m_becomes_ready_to_spec(self):
+        self.write(self.TICKET, ticket(1, {**READY, "size": "M"}, BRIEF))
+
+        output = self.upgrade()
+
+        self.assertEqual((self.repo / self.TICKET).read_text(), ticket(1, TO_SPEC, BRIEF))
+        self.assertEqual(
+            output,
+            "1 Ticket: `size` removed\n"
+            "1 of them, `ready-to-implement` with M: now `ready-to-spec`\n",
+        )
+
+    def test_changes_nothing_else_in_the_file(self):
+        body = "# T-1: a title\r\n\r\nsize: M\r\ntriage: ready-to-implement\r\n"
+        before = (
+            "\ufeff---\r\ncategory: bug\r\nsize: M   # S | M | L\r\n"
+            "triage: ready-to-implement   # never empty\r\norigin: agent\r\n---\r\n"
+        )
+        after = (
+            "\ufeff---\r\ncategory: bug\r\n"
+            "triage: ready-to-spec   # never empty\r\norigin: agent\r\n---\r\n"
+        )
+        path = self.write(self.TICKET, "")
+        path.write_bytes((before + body).encode())
+
+        self.upgrade()
+
+        self.assertEqual(path.read_bytes().decode(), after + body)
+
+    def test_a_size_written_as_a_list_goes_whole(self):
+        text = ticket(1, {"size": ""})
+        self.write(self.TICKET, text.replace("size:\n", "size:\n  - S\n  - M\n"))
+
+        self.upgrade()
+
+        self.assertEqual((self.repo / self.TICKET).read_text(), ticket(1))
+
+    def test_run_again_it_changes_no_file_and_says_so(self):
+        self.write(self.TICKET, ticket(1, {**READY, "size": "M"}, BRIEF))
+        self.upgrade()
+        before = self.contents()
+
+        output = self.upgrade()
+
+        self.assertEqual(output, "this Tracker is already upgraded: no Ticket holds `size`\n")
+        self.assertEqual(self.contents(), before)
+
+    def test_commits_nothing(self):
+        self.write(self.TICKET, ticket(1, {"size": "S"}))
+        self.commit()
+        head = self.git("rev-parse", "HEAD").stdout
+
+        self.upgrade()
+
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, head)
+        self.assertEqual(self.git("status", "--porcelain").stdout, f" M {self.TICKET}\n")
+
+    def test_names_a_ticket_it_cannot_read_and_leaves_it(self):
+        text = ticket(1, {**READY, "size": "M"}, BRIEF).replace("origin: agent", "origin agent")
+        self.write(self.TICKET, text)
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, {"size": "S"}))
+
+        output = self.upgrade(code=1)
+
+        self.assertEqual((self.repo / self.TICKET).read_text(), text)
+        self.assertIn(
+            f"{self.TICKET}: unreadable frontmatter line: origin agent, left as it is\n", output
+        )
+        self.assertIn("1 Ticket: `size` removed\n", output)
+        self.assertIn("the upgrade is not complete: 1 Ticket could not be read", output)
+
+    def test_a_ticket_it_cannot_read_keeps_the_tracker_from_being_upgraded(self):
+        text = "---\ntriage: ready-to-implement\nsize: M\n\n# T-1: a title\n"
+        self.write(self.TICKET, text)
+
+        output = self.upgrade(code=1)
+
+        self.assertEqual((self.repo / self.TICKET).read_text(), text)
+        self.assertIn(f"{self.TICKET}: ", output)
+        self.assertIn("the upgrade is not complete: 1 Ticket could not be read", output)
+        self.assertNotIn("already upgraded", output)
+
+
+class NotUpgradedTest(UpgradeCase):
+    """While one Ticket holds `size`, every command but `upgrade` stops."""
+
+    COMMANDS = [
+        ("new", "--area", "map", "--category", "bug", "--origin", "agent", "Offline maps"),
+        ("check",),
+        ("table",),
+        ("table", "T-2"),
+        ("guard", "T-2"),
+        ("close", "T-2"),
+        ("search", "position"),
+        ("diff", "HEAD"),
+        ("audit", "HEAD"),
+    ]
+
+    def assertStopped(self):
+        self.commit()
+        before = self.contents()
+        for command in self.COMMANDS:
+            with self.subTest(" ".join(command)):
+                result = self.tickets(*command)
+
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertEqual(
+                    result.stderr,
+                    "tickets: this Tracker still has `size`: run `tickets upgrade`\n",
+                )
+                self.assertEqual(self.contents(), before)
+
+    def test_each_command_stops_on_one_ticket_with_a_size_and_changes_no_file(self):
+        self.write(self.TICKET, ticket(1, {"size": "S"}))
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, READY, BRIEF))
+
+        self.assertStopped()
+
+    def test_an_empty_size_and_a_rejected_ticket_count_too(self):
+        rejected = {"triage": "rejected", "size": ""}, "\n## Rejected\n\nNo.\n"
+        self.write(self.TICKET, ticket(1, *rejected))
+        self.write("docs/tickets/map/T-2-b.md", ticket(2, READY, BRIEF))
+
+        self.assertStopped()
+
+    def test_the_help_still_prints(self):
+        self.write(self.TICKET, ticket(1, {"size": "S"}))
+
+        for command in ([], ["upgrade"]):
+            with self.subTest(command):
+                result = self.tickets(*command, "--help")
+
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("tickets", result.stdout)
+
+    def test_the_commands_run_once_it_is_upgraded(self):
+        self.write(self.TICKET, ticket(1, {**READY, "size": "M"}, BRIEF))
+        self.tickets("upgrade")
+
+        self.assertEqual(self.tickets("check").returncode, 0)
+        self.assertIn("Next: /to-spec T-1: ", self.tickets("table").stdout)
+
+
 class HelpTest(TrackerCase):
     """`--help`: the script's own reference, which the Tracker standard points to."""
 
@@ -3561,6 +3878,7 @@ class HelpTest(TrackerCase):
         "diff": ("diff threshold", "012"),
         "audit": ("nothing when there is none", "02"),
         "search": ("whatever the case", "02"),
+        "upgrade": ("commits nothing", "012"),
     }
 
     def help(self, *args):
@@ -3592,8 +3910,8 @@ class HelpTest(TrackerCase):
             ("needs-human", "the user"),
             ("needs-grilling", "/grill <id>"),
             ("needs-grilling, to brainstorm", "/brainstorm <id>"),
-            ("ready-to-implement, S", "/implement <id>"),
-            ("ready-to-implement, M", "/to-spec"),
+            ("ready-to-implement", "/implement <id>"),
+            ("ready-to-spec", "/to-spec <id>"),
             ("a spec and no Tasks", "/to-spec <slug>"),
             ("a Task not yet done", "/implement-spec"),
             ("every Task done", "the user's approval, then the Close-out"),
@@ -3741,6 +4059,17 @@ class HelpTest(TrackerCase):
                 text = " ".join(self.help(command).split())
                 self.assertIn(line, text)
                 self.assertIn(phrase, text)
+
+    def test_says_that_a_tracker_not_upgraded_stops_the_other_commands(self):
+        self.assertIn(
+            "While a Ticket still holds the `size` field of an older standard, every command "
+            "but `upgrade` stops",
+            " ".join(self.help().split()),
+        )
+        for command in self.COMMANDS:
+            if command != "upgrade":
+                with self.subTest(command):
+                    self.assertIn("a Tracker not upgraded", " ".join(self.help(command).split()))
 
     def test_an_unknown_command_s_help_exits_2(self):
         result = self.tickets("bogus", "--help")
@@ -3914,7 +4243,7 @@ class Shapes:
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("| in progress in last-camera, stale | /implement T-1 |", result.stdout)
-        self.assertIn("| T-2 | the map loses its position | needs-triage | S | - | - |", result.stdout)
+        self.assertIn("| T-2 | the map loses its position | needs-triage | - | - |", result.stdout)
 
     def test_table_lists_the_worklist_files_left_uncommitted(self):
         self.commit()

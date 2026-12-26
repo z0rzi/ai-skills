@@ -15,7 +15,7 @@ and, for a Ticket, where its wrap-up leads.
 ## With a Ticket
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used
-here (Ticket, label, category, built Ticket) and the section each label requires. The
+here (Ticket, Map, label, category, built Ticket) and the section each label requires. The
 script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. When
 the repo has no `docs/agents/ticket-tracker.md`, tell the user to run
 `/setup-ticket-tracker`, and stop.
@@ -43,9 +43,13 @@ Where it differs from a new Ticket of that shape:
 
 - the subject's Landed, Dropped and Reservation replace the body's, and the rest of the
   body stays;
+- its `## Map`, when it has one, is removed: the brainstorm may have raised aspects it
+  lacks, so the next grilling draws a new Map and looks for the holes again. Its lines
+  `out of scope`, `not applicable` or `moved to T-<id>` are kept in the body as a plain
+  list, each with its state;
 - the new label's section replaces the previous one;
-- `blocked_by` gains what the cut gives it, and its other fields stay as they were,
-  `from` included, size and priority changed only on the user's word.
+- its other fields stay as they were, `from` and `blocked_by` included, the priority
+  changed only on the user's word.
 
 Then commit it by `STANDARD.md`, "The commit rule". Done when the Ticket holds its
 subject's Landed, Dropped and every Still open point with its mark, no line of

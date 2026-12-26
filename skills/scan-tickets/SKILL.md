@@ -50,7 +50,7 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
      `spec.md`, and stays open until that work's Close-out.
    - **An order between two** becomes a `blocked_by` entry.
    - **A collision** is settled in the Ticket or spec whose plan changes, as a dated note placed
-     above a Ticket's required last section.
+     above a Ticket's required last section, and above its `## Map` when it has one.
    - **A pitch ruled same** is not filed: the existing Ticket gains its new evidence. When
      that Ticket is `rejected`, give the user its `## Rejected` line first: reopening it is
      their call.

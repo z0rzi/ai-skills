@@ -1,6 +1,6 @@
 ---
 name: implement
-description: "Build one small piece of work on the current branch: a size S Ticket that is ready, or work just agreed in the conversation. Tested, reviewed, committed, then left open for the user's approval."
+description: "Build one small piece of work on the current branch: a `ready-to-implement` Ticket, or work just agreed in the conversation. Tested, reviewed, committed, then left open for the user's approval."
 argument-hint: "[T-<id>]"
 disable-model-invocation: true
 ---
@@ -12,7 +12,7 @@ Ticket stays open, as a built Ticket, and the branch stays unmerged: closing and
 belong to the user. A built Ticket leads back here from any later session.
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used
-here (Ticket, size, End gate, Close-out, project part, Worklist repo). The script is
+here (Ticket, label, End gate, Close-out, project part, Worklist repo). The script is
 `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. The project part
 is `docs/agents/ticket-tracker.md`.
 
@@ -109,18 +109,18 @@ wants it built anyway changes the Ticket first (`/triage T-<id>`), and the guard
 
 ## Past the threshold
 
-More files than the diff threshold means the work was bigger than size S, so it needs a
-spec. Stop building where you are.
+More files than the diff threshold means the work needs a spec. Stop building where you are.
 
 1. Keep every commit already made, and leave uncommitted work in the tree as it is.
-2. With a Ticket: set its `size` to `M`, and add a dated note to its body, above
-   `## Brief`: the count `tickets diff` printed against the threshold, and what turned out
-   bigger than expected. A built Ticket also goes back to `ready-to-implement`
-   ([Not approved](#not-approved): its reset). Commit the Ticket by the commit rule.
+2. With a Ticket: set its label to `ready-to-spec`, and add a dated note above its
+   `## Brief`, and above its `## Map` when it has one: the count `tickets diff` printed
+   against the threshold, and what turned out bigger than expected. A built Ticket also
+   loses its `## Waiting on`, so `## Brief` ends the file again. Commit the Ticket by the
+   commit rule.
 3. Tell the user: the commits kept and what is uncommitted in the tree, what they already
-   do, what is left to build, and that the next step is `/to-spec`. Then stop. This work
-   is unfinished, so it has no Close-out and no squash: the spec that takes it over closes
-   the Ticket.
+   do, what is left to build, and that the next step is `/to-spec T-<id>`, or
+   `/to-spec` with no Ticket. Then stop. This work is unfinished, so it has no Close-out
+   and no squash: the spec that takes it over closes the Ticket.
 
 The threshold is the project's to change, in `diff_threshold` of its project part.
 

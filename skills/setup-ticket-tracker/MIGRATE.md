@@ -50,11 +50,13 @@ states rules, and lists single files only where a rule does not decide.
   or to a named place in the Ticket's body, or is dropped, and the rule says which. A value
   the standard has no word for keeps its meaning in the body, in the old tracker's own
   words.
-- **The label** follows what the standard requires of it. `ready-to-implement` is for a
-  ticket that already ends with what that label requires, at size S or M. A ticket whose
-  next step the old tracker does not settle is `needs-triage`: `/quiz-triage` sorts those
-  afterwards. A ticket the old tracker holds as an idea set aside for later is settled: it
-  becomes a parked idea, as the standard defines it under "Priority and category".
+- **The label** follows what the standard requires of it. A ticket that already ends with
+  what the two ready labels require is `ready-to-implement` when one Task holds the work,
+  `ready-to-spec` when it takes several: an old size or estimate helps to tell, and has no
+  field of its own. A big ticket stays one Ticket. A ticket whose next step the old tracker
+  does not settle is `needs-triage`: `/quiz-triage` sorts those afterwards. A ticket the old
+  tracker holds as an idea set aside for later is settled: it becomes a parked idea, as the
+  standard defines it under "Priority and category".
 - **Tickets the old tracker holds as done** are left out, since the standard deletes a done
   Ticket and history keeps it. Tickets it holds as given up become `rejected`, with the
   reason found, or "no reason recorded".
@@ -63,8 +65,8 @@ states rules, and lists single files only where a rule does not decide.
 - **Work under way** becomes a Work folder, `docs/work/<slug>/`, with its spec, its plan and
   its Tasks, and `closes` naming the Tickets it belongs to. A spec whose work is finished
   goes to `docs/specs-archives/YYYY-MM-DD-<slug>.md`.
-- **What an earlier standard left** ([the last section](#what-an-earlier-standard-left)) is
-  deleted.
+- **The counter an earlier standard left**
+  ([the last section](#what-an-earlier-standard-left)) is deleted.
 - **The project part** is the one in step 4 of SKILL.md, with the Areas. Questions 2 to 5 of
   step 3 of SKILL.md (End gates, the pre-commit check, squash on close, the shape) wait for
   the grilling below, each with the answer you recommend from what the old tracker enforced,
@@ -189,9 +191,17 @@ Tell the user:
 
 ## What an earlier standard left
 
-`docs/tickets/.next-id`, the counter Ticket IDs came from before `tickets new` drew them:
-delete it, nothing reads it.
+**The `size` field** in the Tickets' frontmatter. While one Ticket holds it, `tickets check`
+exits 2 naming `tickets upgrade`, and so does every other command. Tell the user to run
+`tickets upgrade` (`tickets upgrade --help`: what it changes), giving the script's full path,
+or offer to run it. Exit 1 names Tickets to repair before running it again. Once it exits 0,
+show the counts each run printed and commit the Tickets changed as one commit, by the
+standard's ["The commit rule"](STANDARD.md#the-commit-rule).
+Declined: stop, since nothing else runs in that Tracker.
 
-A migration deletes it with the rest of its proposal. In a project already set up, offer to
-delete it, and on a yes commit that deletion alone, by the standard's
-["The commit rule"](STANDARD.md#the-commit-rule). With no such file there is nothing to do.
+**`docs/tickets/.next-id`**, the counter Ticket IDs came from before `tickets new` drew them:
+delete it, nothing reads it. A migration deletes it with the rest of its proposal. In a
+project already set up, offer to delete it, and on a yes commit that deletion alone, by the
+commit rule.
+
+With neither, there is nothing to do.

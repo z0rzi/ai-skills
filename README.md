@@ -17,8 +17,12 @@ Every skill is a folder of `skills/` with a `SKILL.md`; every agent is a file of
                                          decision    into Tasks   reviewed
 ```
 
-Small work skips steps: a ready Ticket goes straight to `/implement`, a one-line change
-to `/implement-dirty`. `/what-now` says where things stand and which skill to run next.
+One feature is one Ticket, however big: after a brainstorm, `/to-ticket` files one
+Ticket per feature, and the Tasks cut from its spec do the cutting. A Ticket's label
+names its next step: `needs-grilling` goes to `/grill`, `ready-to-spec` to `/to-spec`,
+and `ready-to-implement`, which needs no spec, straight to `/implement`. A one-line
+change skips the Ticket: `/implement-dirty`. `/what-now` says where things stand and
+which skill to run next.
 
 ## Skill families
 

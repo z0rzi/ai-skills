@@ -11,7 +11,7 @@ idea. The output is **Worklist edits only**: each Ticket filed, written and comm
 Deciding how to do it and building it are other sessions' jobs.
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used
-here (Ticket, Area, label, size, priority, category), the Ticket's fields and the section
+here (Ticket, Area, Map, label, priority, category), the Ticket's fields and the section
 each label requires. The script is `~/.claude/skills/setup-ticket-tracker/tickets`,
 written `tickets` below. When the repo has no `docs/agents/ticket-tracker.md`, tell the
 user to run `/setup-ticket-tracker`, and stop.
@@ -28,19 +28,19 @@ for the user's word ([A brainstorm's wrap-up](#a-brainstorms-wrap-up)).
 
 ## A brainstorm's wrap-up
 
-`/to-ticket` after a brainstorm's wrap-up (Landed, Dropped, Still open) cuts the
-brainstorm into Tickets, one per subject, so that each is grilled on its own with
-`/grill T-<id>`. A wide brainstorm touches several parts of a project; the cut keeps each
-grilling to one.
+`/to-ticket` after a brainstorm's wrap-up (Landed, Dropped, Still open) files the
+brainstorm. One feature is one Ticket, however wide: one `/grill T-<id>` settles it, and its
+spec's Tasks do the cutting.
 
-1. **The cut**, in place of the plain list of [The subjects](#the-subjects). Propose the
-   subjects, one line each: its title, the wrap-up's points it takes, and *set aside* when
-   the user wants it kept for some day rather than done. Every Landed and Still open point
-   goes to exactly one subject, every Dropped idea to the subjects it bears on, and a
-   point that bears on no work is named as kept in the wrap-up's file only. A decision
-   that several subjects hang on goes to one of them, listed before the others, which are
-   blocked by it. Done when every point of the wrap-up is placed and the user has given
-   their word on the cut.
+1. **The cut**, in place of the plain list of [The subjects](#the-subjects). Its default is
+   one subject, the feature whole. Two points belong to two subjects only when they are
+   unrelated: each is fine to ship if the other never happens, like a bug met on the way.
+   Propose the cut, one line per subject: its title, the wrap-up's points it takes, and
+   *set aside* when the user wants it kept for some day rather than done. Every Landed and
+   Still open point goes to exactly one subject, every Dropped idea to the subjects it
+   bears on, and a point that bears on no work is named as kept in the wrap-up's file only.
+   Done when every point of the wrap-up is placed and the user has given their word on the
+   cut.
 2. **Name the wrap-up's file**, `docs/brainstorms/<today>-<slug>.md`, the slug two to four
    words naming the brainstorm. It holds a title, then Landed, Dropped, Still open with
    each mark, and the Reservation, as the wrap-up gave them. The first Ticket filed writes
@@ -53,12 +53,12 @@ grilling to one.
      user wants it done (step 1);
    - in the body, its Landed points, and the Dropped ideas and Reservation that bear on
      it, each dropped idea with its reason (step 4);
-   - `blocked_by` the Ticket holding the decision it hangs on, when the cut named one;
    - its label (step 5): a subject set aside is a parked idea (`STANDARD.md`, "Priority
      and category"), its Still open points listed in its body with their marks; any other
      subject with a Still open point is `needs-grilling`, its `## Open decisions` holding
      each one on a line ending on its mark as the wrap-up gave it (`STANDARD.md`,
-     "Label"); a subject with none open takes the label its settled next step gives.
+     "Label"); a subject with none open takes the label its settled next step gives;
+   - no `## Map`, whatever its label: the grilling draws it.
 
    Done when each point the cut placed is in its subject's Ticket, each Still open point
    with its mark, or in the existing Ticket the scan ruled the same.
@@ -66,9 +66,8 @@ grilling to one.
 A brainstorm started from a Ticket (`/brainstorm T-<id>`) is cut the same way, and T-<id>
 takes the subject closest to its title. T-<id> is rewritten first, by
 [`brainstorm`'s Parking into the Ticket](../brainstorm/SKILL.md#parking-into-the-ticket),
-then the other subjects go through steps 2 and 3. A subject T-<id> hangs on enters
-T-<id>'s `blocked_by` once it has its ID, at its step 6. When the cut finds T-<id>'s subject
-alone, nothing else is written or filed.
+then the other subjects go through steps 2 and 3. When the cut finds T-<id>'s subject alone,
+nothing else is written or filed.
 
 ## Items for several repos
 
@@ -131,18 +130,22 @@ with no Tracker is listed.
    open on how, what only the user can provide, or that nobody knows yet where it goes
    wrong. A settled next step gets its label now, by `triage`'s
    [Which label](../triage/SKILL.md#which-label), with the section that label requires,
-   and the Ticket skips a triage it does not need. Its `size` and `priority` follow
-   `triage`'s rules for them ([Triage a Ticket](../triage/SKILL.md#triage-a-ticket),
-   step 3): recommend both with their reason, and write them once the user gives their
-   word. Done when the label, its section, and for a settled label the size and priority
-   the user gave are in the file.
+   and the Ticket skips a triage it does not need. With that label, recommend by `triage`'s
+   rules ([Triage a Ticket](../triage/SKILL.md#triage-a-ticket), step 3), each with its
+   reason:
+   - for a Ticket ready to be built, **spec or no spec**: `ready-to-spec` or
+     `ready-to-implement`;
+   - its `priority`.
+
+   Write them once the user gives their word. Done when the label, its section, and for a
+   settled label the priority the user gave are in the file.
 
 6. **Write the rulings** from step 2 that name this Ticket, as `scan-tickets` step 4
    records each: an existing Ticket folded into this one is rejected in place, naming
    this ID, and this Ticket gains what moved; an order is a `blocked_by` entry in
    whichever of the two waits; a collision is a dated note in this Ticket's body, above
-   its last section when it has one; a fold into work under way puts this ID in that
-   Work folder's `closes`. Done when each such ruling is in its file.
+   its last section, and above its `## Map`, when it has them; a fold into work under way
+   puts this ID in that Work folder's `closes`. Done when each such ruling is in its file.
 
 7. **Commit** the Ticket's file alone, or with the brainstorm's wrap-up file it wrote and
    any other file step 6 wrote, by `STANDARD.md`, "The commit rule": one commit per

@@ -23,7 +23,7 @@ Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the 
 
 3. Settle the two things the Work folder needs:
 
-   - **`closes`**: the open Tickets this work comes from and will close: the IDs given as arguments, plus those the conversation names as its source. Work with no Ticket behind it gets `closes: []`. Read each Ticket named. Warn the user in one line about one that is not `ready-to-implement`, or is size S or L (S needs no spec: `/implement <id>`; L is split or grilled first), and continue. A `rejected` Ticket is closed already: leave it out of `closes` and say so.
+   - **`closes`**: the open Tickets this work comes from and will close: the IDs given as arguments, plus those the conversation names as its source. Work with no Ticket behind it gets `closes: []`. Read each Ticket named. Warn the user in one line about one that is not `ready-to-spec`, naming its label and the next step that label gives (`ready-to-implement` needs no spec: `/implement <id>`), and continue. A `rejected` Ticket is closed already: leave it out of `closes` and say so.
    - **The slug**: two to four lowercase words joined by hyphens, naming the work (`last-camera`). It is also the name of the work's branch and the start of each Task's address, so it carries no date. When `docs/work/<slug>/` already exists, that work is under way: take another slug. When the conversation is about that same work, revise the body of its `spec.md` instead, keep its `date`, and add to its `closes`.
 
 4. Write `docs/work/<slug>/spec.md`: the frontmatter below, with today's date in a new Work folder, then the [spec template](#the-spec-template).

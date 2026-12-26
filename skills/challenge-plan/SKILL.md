@@ -16,6 +16,8 @@ Three agents with no session context review the document in parallel, each with 
   sources (installed library source, versioned docs, the code itself).
 - **Design critic** — is the solution right? Assumes the facts hold and attacks the design:
   failure scenarios, wrong layer, missed alternatives, over-engineering, untestable claims.
+  Before it sees a Work folder's spec, it lists from the Ticket alone the aspects it expects,
+  so that one nobody raised gets named.
 - **Consistency checker** — can every line hold at once? Sets the document's own lines
   against each other, and against what the code must do to meet them all.
 
@@ -53,13 +55,22 @@ Read the document in full. Then write down, for your own dispatch prompts:
    the closest existing precedents in the codebase the design claims to follow.
 
 Do **not** summarise the design for the agents or tell them what you think of it. Give them
-the document path and let them read it.
+the document path and let them read it; a design critic that starts blind (step 2) gets it in
+its second message.
 
 ## 2. Dispatch the three agents in parallel
 
 One message, three Agent calls, `subagent_type: "general-purpose"`, on the **most capable
-model available**. All are **read-only**: they change nothing and commit nothing. Wait for
-the three reports; do not review in parallel yourself.
+model available**. All are **read-only**: they change nothing and commit nothing.
+
+The design critic starts **blind** when the document is a Work folder's spec whose `closes`
+names a Ticket: its Agent call holds the first message below. When its list comes back, send
+the second message to that same agent at once, whether or not the other two have reported:
+SendMessage with the name or ID its Agent call returned, so that it keeps its list in context.
+With an empty `closes`, or a document that is no Work folder's spec, there is no first message:
+its Agent call holds the full prompt.
+
+Wait for the three reports (the critic's list is not one); do not review in parallel yourself.
 
 ### Fact-checker prompt must contain
 
@@ -88,7 +99,20 @@ the three reports; do not review in parallel yourself.
 - Deliverable: the numbered verdict list; a section **"assumptions that would change the
   design if wrong"**; overlooked primitives; things only a runtime check can settle.
 
-### Design critic prompt must contain
+### Design critic, first message (blind) must contain
+
+- The text of each Ticket in `closes`, pasted in: its file without the sections `## Map`,
+  `## Brief` and `## Open decisions`, each cut whole, up to the next `## ` heading. A `## ` line
+  inside a code fence is text, not a heading.
+- One ask: *"List the aspects a spec of this should cover. Answer from this text alone, without
+  opening any file."*
+
+The message is blind only if nothing in it leads to the document: before sending, take out every
+path to the Work folder, its spec, its plan or its Tasks, those in the Ticket's text included.
+
+### Design critic, full prompt must contain
+
+This is the second message when the critic started blind, else its only one.
 
 - The document path, plus the code it touches, the precedent code it claims to follow, and
   the project's architectural rules — as paths to read, not summaries.
@@ -117,9 +141,13 @@ the three reports; do not review in parallel yourself.
   - **Out of scope.** Is each scoped-out item genuinely separable, or does the design
     interact with it?
   - **Over-engineered** for this project, and **treated as settled** but deserving a decision.
-- Deliverable: flaws **ranked by severity**, each with a concrete failure scenario and a
-  recommended alternative; what the design gets right and must keep; and a verdict —
-  **implement as written / implement after specific changes / rethink** — stated directly.
+- When it started blind, one more ask: *"Name each aspect of your list the spec is silent
+  about. An aspect it rules out of scope is not one."*
+- Deliverable: when it started blind, the **missing aspects**, each with what the spec would have
+  to decide about it, or a plain statement that there is none; flaws **ranked by severity**,
+  each with a concrete failure scenario and a recommended alternative; what the design gets
+  right and must keep; and a verdict — **implement as written / implement after specific
+  changes / rethink** — stated directly.
 
 ### Consistency checker prompt must contain
 
@@ -153,6 +181,8 @@ Agents are wrong sometimes, including confidently. Before relaying:
 - **Re-read both lines of each contradiction** in the document, in their context, and look for
   one implementation that meets both and every other line. Finding one clears the
   contradiction: report it as a wording to make plain.
+- **Search the document for each missing aspect**, under other words too, its plan and Tasks
+  included. Drop the ones it covers or rules out of scope.
 - **Reconcile the three reports.** The fact-checker often settles a question the design critic
   left open (or refutes a premise the critic assumed), or which of two contradictory lines can
   hold. Say where they converge and where they conflict.
@@ -164,7 +194,9 @@ Lead with the verdict and the findings that change the design, most severe first
 state your position — agree, or disagree with the reason (context the agent lacked) — and
 **own the flaws plainly**: if the document was wrong, say what was wrong and why, without
 hedging or self-flagellation. Give each contradiction that stood as its two lines quoted, why
-both cannot hold, and the one you propose to keep. Then list what survives intact, the
+both cannot hold, and the one you propose to keep. List every missing aspect that stood, each on
+its own line with what you propose, for the user to rule on: cover it in the spec, or put it out
+of scope. When the critic started blind and none stood, say so. Then list what survives intact, the
 overlooked primitives, and the runtime checks still owed.
 
 End with a concrete proposal for the revised design, and ask for confirmation on any choice
@@ -175,10 +207,13 @@ that changes user-visible behaviour or scope.
 **The document stays as it is until the user has agreed** to the revisions. Once they have,
 rewrite it so it describes the corrected design — including the rejected alternatives and
 why — rather than appending a changelog to the flawed version. Settle each
-contradiction here: every line of the document you rewrite agrees on that point.
+contradiction here: every line of the document you rewrite agrees on that point. Write in the
+user's ruling on each missing aspect, those put out of scope included.
 
 For a Work folder's spec, commit it by `STANDARD.md`, "The commit rule". Done when every
-contradiction is settled in it, no line of `tickets check` names it, and it is committed.
-Then name the next step: `/to-spec <slug>` when the folder has no Tasks yet; with Tasks,
-name each one the revision makes wrong, for the user to settle. Any other
+contradiction is settled in it, every missing aspect is ruled on, no line of `tickets check`
+names it, and it is committed.
+Then name the next step: `/to-spec <slug>` when the folder has no Tasks yet. With Tasks,
+name each one the revision makes wrong, for the user to settle; once none is left, end on the
+build, in a fresh session: `/clear`, then `/implement-spec <slug>`. Any other
 document is rewritten the same way, and its commit is left to the user.

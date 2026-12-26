@@ -1,6 +1,6 @@
 ---
 name: triage
-description: "Triage one Ticket to the Tracker standard: check its claim against the code, investigate when nobody understands it, set its label, size and priority, and write the section its label requires."
+description: "Triage one Ticket to the Tracker standard: check its claim against the code, investigate when nobody understands it, set its label and priority, and write the section its label requires."
 argument-hint: "[T-<id>]"
 disable-model-invocation: true
 ---
@@ -12,9 +12,9 @@ The output is **Ticket edits only**: settling open decisions and building the ch
 other sessions' jobs.
 
 Read first: `~/.claude/skills/setup-ticket-tracker/STANDARD.md`. It defines the words used
-here (Ticket, Tracker, Area, Work folder), the Ticket's fields, the sizes and what each
-label means. The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written
-`tickets` below. When the repo has no `docs/agents/ticket-tracker.md`, tell the user to run
+here (Ticket, Tracker, Area, Map, Work folder), the Ticket's fields and what each label means.
+The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. When
+the repo has no `docs/agents/ticket-tracker.md`, tell the user to run
 `/setup-ticket-tracker`, and stop.
 
 **After every write to a Ticket, commit the files you wrote** by `STANDARD.md`, "The commit
@@ -34,8 +34,8 @@ committed.
   it is.
 - **A label given outright** ("move T-14 to `needs-human`"): trust the user and go straight
   to step 4. Ask only for what that step still lacks: the content of the label's section,
-  a size, a priority. One limit holds even on the user's word: a Ticket of size L goes to
-  [An L Ticket](#an-l-ticket).
+  a priority, and for a ready label the state of each open line of its `## Map`
+  ([Which label](#which-label)).
 
 ## Which label
 
@@ -45,8 +45,13 @@ committed.
 | `needs-investigation` | nobody knows yet what is wrong or where |
 | `needs-human` | the next step is something only the user has or can do |
 | `needs-grilling` | what is wrong or wanted is clear, how to do it is undecided |
-| `ready-to-implement` | an agent can build it without asking, and its size is S or M |
+| `ready-to-implement` | an agent can build it without asking, and with no spec: one Task holds the work, within the project's `diff_threshold` |
+| `ready-to-spec` | nothing is left to ask, and it needs a spec: the work takes several Tasks |
 | `rejected` | it will not be done |
+
+A Ticket whose `## Map` has a line `open` becomes `ready-to-implement` or `ready-to-spec`
+only when the user settles each of those lines, each then written with its new state.
+Otherwise it is `needs-grilling`.
 
 What to write in the label's section, which replaces the previous label's section:
 
@@ -56,8 +61,8 @@ What to write in the label's section, which replaces the previous label's sectio
 - `## Open decisions` (`needs-grilling`): what is already settled, then one line per
   decision still open, so the session with the user starts where this one stopped, each
   ending on its mark (`STANDARD.md`, "Label").
-- `## Brief` (`ready-to-implement`): the template in [AGENT-BRIEF.md](AGENT-BRIEF.md). It
-  holds the acceptance criteria.
+- `## Brief` (`ready-to-implement`, `ready-to-spec`): the template in
+  [AGENT-BRIEF.md](AGENT-BRIEF.md). It holds the acceptance criteria.
 - `## Rejected` (`rejected`): one line of reason. Already done: say where it lives.
   Duplicate: name the Ticket it repeats. Works as intended: say what the code does and why.
   Declined: the user's reason.
@@ -83,10 +88,13 @@ every `blocked_by` and every spec's `closes` that names it.
    undecidable (what is missing).
 
 3. **Recommend, then wait.** Give the user, in a few lines: the result of step 2 and of the
-   two searches, then the category, size, priority and label you recommend, each with its
-   reason. Done when the user has given their word on all four.
-   - **Size**: an L Ticket goes to [An L Ticket](#an-l-ticket) and is never
-     `ready-to-implement`.
+   two searches, then the category, priority and label you recommend, each with its reason.
+   Done when the user has given their word on all three.
+   - **Spec or no spec**, for a Ticket that is ready: recommend `ready-to-spec` or
+     `ready-to-implement` by [Which label](#which-label), and say what makes the work one
+     Task or several.
+   - **Two unrelated things** in the Ticket: propose to separate them first
+     ([below](#two-unrelated-things-in-one-ticket)).
    - **Priority** is set at every triage, whatever the label: `now`, `next` or `later`.
      Before adding one at `now`, read the Warnings of `tickets table` and tell the user
      when the soft cap is reached.
@@ -94,10 +102,10 @@ every `blocked_by` and every spec's `closes` that names it.
      decision to do it waits on, like any Ticket's. Once the user decides to do it, its
      category becomes `enhancement`.
 
-4. **Write.** In the frontmatter: `triage`, `size`, `priority`, and `category` when it
-   changed. In the body: what steps 1 and 2 found, where the Ticket lacked it. Then the
-   label's section, last. Done when no line of `tickets check` names a file you wrote and
-   the Ticket is committed.
+4. **Write.** In the frontmatter: `triage`, `priority`, and `category` when it changed. In
+   the body, above its `## Map` when it has one: what steps 1 and 2 found, where the Ticket
+   lacked it. Then the label's section, last. Done when no line of `tickets check` names a
+   file you wrote and the Ticket is committed.
 
 ## Investigation
 
@@ -114,13 +122,13 @@ reject. The Ticket leaves with a cause, or with everything that was tried.
    the Skill tool for `diagnosing-bugs` and run its loop. Done when it names a cause, or
    when each of its hypotheses is ruled out with the evidence. Stop at the cause: the fix
    belongs to whoever builds the Ticket.
-4. **Write the findings into the Ticket**, dated, in the body under what was already there:
-   how to reproduce it, the cause with its code path (by type and function name), what was
-   ruled out, what is still unknown.
-5. **Move the label**, on what the findings say. Whatever the label, set the size when it
-   is now known and the priority:
-   - the cause is known and the fix is one clear thing: `ready-to-implement`, with
-     `## Brief`;
+4. **Write the findings into the Ticket**, dated, in the body under what was already there,
+   and above its `## Map` when it has one: how to reproduce it, the cause with its code path
+   (by type and function name), what was ruled out, what is still unknown.
+5. **Move the label**, on what the findings say. Whatever the label, set the priority:
+   - the cause is known and the fix is one clear thing: `ready-to-implement` or
+     `ready-to-spec`, by [Which label](#which-label), with `## Brief`. Tell the user which
+     and why;
    - the cause is known and the fix is a choice between designs: `needs-grilling`;
    - the next step needs a device, an account or an answer only the user has:
      `needs-human`;
@@ -129,17 +137,17 @@ reject. The Ticket leaves with a cause, or with everything that was tried.
 
    Done when no line of `tickets check` names a file you wrote and the Ticket is committed.
 
-## An L Ticket
+## Two unrelated things in one Ticket
 
-An L Ticket is not yet one coherent piece of work, so it cannot be ready. Two ways out:
+Triage separates a Ticket for one reason: it holds two unrelated things, each fine to ship
+if the other never happens ("fix X and add Y"). Any other Ticket stays whole, however big.
 
-- **Split it**, when the pieces can already be named and each is S or M. Propose the pieces
-  to the user. On their word, the Ticket keeps its ID and is rewritten as the piece closest
-  to its title; each other piece is filed with `tickets new` in the Area where its fix
-  lands, with the original's category and origin, and names the original in `from`. Put
-  the order between them in `blocked_by`. Check and commit the rewritten Ticket and the new
-  pieces together. Then triage each piece.
-- **Send it to grilling**, when the pieces cannot be named yet: `needs-grilling`, size L
-  kept, and `## Open decisions` listing what must be settled before it can be cut.
+Name the two things to the user. On their word:
 
-Done when the Ticket is S or M, or `needs-grilling`.
+1. The Ticket keeps its ID and is rewritten as the thing closest to its title.
+2. The other is filed with `tickets new`, in the Area where its fix lands, with its own
+   category and the original's origin. It names the original in `from`, and takes the
+   parts of the body and the `blocked_by` entries that bear on it.
+3. Check and commit the two together, then triage each.
+
+Done when each holds one thing and has its own label.

@@ -4,9 +4,11 @@ description: Grill the user relentlessly about a plan, decision, or idea. Use wh
 user-invocable: false
 ---
 
-Interview the user relentlessly until you reach a shared understanding. Map this as a **design tree**: every decision branches into the decisions that hang off it.
+Interview the user relentlessly until you reach a shared understanding. Lay it out as a **design tree**: every decision branches into the decisions that hang off it.
 
 Work the tree in **rounds**. The **frontier** is every decision whose prerequisites are already settled: the ones that can be taken _now_ without guessing at answers you haven't heard yet. Each round, sort the frontier, send the questions and notes, then wait for the user's reply. It reshapes the tree: recompute the frontier for the next round.
+
+A grilling on a Ticket follows [`../grill/SKILL.md`](../grill/SKILL.md), "With a Ticket": read it when it is not what loaded this skill. It opens on the holes found in the Ticket, then works the frontier one topic of its **Map** at a time, and holds the one reason to split a Ticket.
 
 Finding the _facts_ the environment holds (filesystem, tools, etc.) is your job, never the user's: dispatch a sub-agent when a decision needs one. Only the decisions downstream wait for its report.
 
@@ -45,7 +47,7 @@ A note is accepted, and settled, when the reply moves on without mentioning it. 
 
 ## The log
 
-A file in the session's scratch folder, one line per item: the **left-out** decisions, each written as you take it, and the **open notes**. A Ticket is written only when the loading skill says so.
+A file in the session's scratch folder, one line per item: the **left-out** decisions, each written as you take it, and the **open notes**. On a Ticket, it holds the Map too. A Ticket is written only when the loading skill says so.
 
 ## The end
 

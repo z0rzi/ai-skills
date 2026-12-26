@@ -84,9 +84,11 @@ Look before asking anything else:
     -not -path '*/.git/*' -not -path '*/node_modules/*'
   ```
 
-  When the project part is among the signs and `tickets check` prints nothing, the project
-  is already set up: say so, follow only
-  ["What an earlier standard left"](MIGRATE.md#what-an-earlier-standard-left), and stop.
+  When the project part is among the signs, run `tickets check`. When it stops because the
+  Tracker still holds the `size` field, `tickets upgrade` comes first, by
+  ["What an earlier standard left"](MIGRATE.md#what-an-earlier-standard-left); then run
+  `tickets check` again. When it prints nothing, the project is already set up: say so,
+  follow only that same section, and stop.
   Otherwise leave every file as it is and follow [MIGRATE.md](MIGRATE.md) instead of steps
   3 to 5.
 - **Fresh project**: none of those. Go on to step 3.

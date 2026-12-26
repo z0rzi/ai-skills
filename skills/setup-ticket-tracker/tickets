@@ -32,13 +32,13 @@ BRAINSTORMS = "docs/brainstorms"
 AFK_REPORT = "AFK-REPORT.md"
 
 CATEGORIES = ["bug", "enhancement", "refactor", "docs", "tests", "idea"]
-SIZES = ["S", "M", "L"]
 LABELS = [
     "needs-triage",
     "needs-investigation",
     "needs-human",
     "needs-grilling",
     "ready-to-implement",
+    "ready-to-spec",
     "rejected",
 ]
 PRIORITIES = ["now", "next", "later"]
@@ -47,7 +47,6 @@ STATUSES = ["open", "claimed", "done"]
 # Ticket field -> (allowed values, or None for free text; whether it may be empty or absent).
 TICKET_FIELDS = {
     "category": (CATEGORIES, False),
-    "size": (SIZES, True),
     "triage": (LABELS, False),
     "priority": (PRIORITIES, True),
     "origin": (ORIGINS, False),
@@ -59,8 +58,11 @@ LAST_SECTION = {
     "needs-human": "Waiting on",
     "needs-grilling": "Open decisions",
     "ready-to-implement": "Brief",
+    "ready-to-spec": "Brief",
     "rejected": "Rejected",
 }
+# The labels of a Ticket whose decisions are all taken: no line of its `## Map` is `open`.
+READY = ["ready-to-implement", "ready-to-spec"]
 # A Ticket /implement built and reported: `needs-human`, this line in its `## Waiting on`.
 APPROVAL_START = "Approval of the build:"
 APPROVAL_FORM = "<first>..<last> on <branch>"
@@ -467,7 +469,6 @@ def ticket_text(key, title, category, origin):
     return (
         "---\n"
         f"category: {category}\n"
-        "size:\n"
         "triage: needs-triage\n"
         f"priority:{priority}\n"
         f"origin: {origin}\n"
@@ -600,7 +601,7 @@ def check_ticket_ids(name, value, open_keys):
                 yield f"`{name}` names T-{key} more than once"
 
 
-def check_label(label, size, body):
+def check_label(label, body):
     """Yields what a Ticket's label requires of it and is not there."""
     wanted = LAST_SECTION.get(label) if isinstance(label, str) else None
     if wanted:
@@ -609,15 +610,59 @@ def check_label(label, size, body):
             yield f"`{label}` needs `## {wanted}` as the last section"
         elif not any(line.strip() for line in lines):
             yield f"`## {wanted}` is empty"
-        elif label == "ready-to-implement" and not has_criterion(lines):
+        elif wanted == "Brief" and not has_criterion(lines):
             yield f"`## {wanted}` has no acceptance criterion (a `- [ ]` line)"
         elif label == "needs-human" and any(
             line.strip().startswith(APPROVAL_START) and not APPROVAL_LINE.fullmatch(line.strip())
             for line in lines
         ):
             yield f"the approval line must read `{APPROVAL_START} {APPROVAL_FORM}`"
-    if label == "ready-to-implement" and size not in ("S", "M"):
-        yield "`ready-to-implement` needs size S or M"
+
+
+MAP_LINE = re.compile(r"\s*[0-9]+[.)]\s")
+# What ends a numbered line's text: a blank line, a heading, a bullet or a code block.
+MAP_BREAK = re.compile(r"\s*($|#+ |[-*+] |\(code\)$)")
+MAP_BULLET = re.compile(r"\s*[-*+] ")
+MAP_OPEN = re.compile(r":\s+open$")
+MAP_STATE = re.compile(
+    r":\s+(?:open|decided|out of scope|not applicable, because \S.*|moved to T-" + KEY + r")$"
+)
+MAP_STATES = (
+    "`open`, `decided`, `out of scope`, `not applicable, because <reason>`, `moved to T-<id>`"
+)
+
+
+def map_lines(body):
+    """The numbered lines of the `## Map`, each on one line however the file wraps it."""
+    found = []
+    for name, lines in outline(body):
+        if name != "Map":
+            continue
+        within = False
+        for line in lines:
+            if MAP_LINE.match(line):
+                found.append(line.strip())
+                within = True
+            elif MAP_BREAK.match(line):
+                within = False
+            elif within:
+                found[-1] += " " + line.strip()
+    return found
+
+
+def check_map(label, body):
+    """Yields a `## Map` too many, then each of its lines that is a bullet, that ends on no
+    state, or that is still `open` under a label that allows none."""
+    maps = [lines for name, lines in outline(body) if name == "Map"]
+    if len(maps) > 1:
+        yield f"{len(maps)} `## Map` sections: a Ticket holds one"
+    for line in (line for lines in maps for line in lines if MAP_BULLET.match(line)):
+        yield f"a line of `## Map` is a bullet, where its lines are numbered: `{line.strip()}`"
+    for line in map_lines(body):
+        if not MAP_STATE.search(line):
+            yield f"a line of `## Map` ends on no state: `{line}` (after a colon: {MAP_STATES})"
+        elif MAP_OPEN.search(line) and label in READY:
+            yield f"`{label}` allows no open line in `## Map`: `{line}`"
 
 
 def one_value(fields, name):
@@ -666,8 +711,6 @@ class Ticket:
     @property
     def build(self):
         """`<first>..<last> on <branch>` of a built Ticket's approval line, None for any other."""
-        if self.text("size") != "S":
-            return None
         lines = self.label_section("needs-human")
         line = next((line for line in lines if APPROVAL_LINE.fullmatch(line)), None)
         return line and line[len(APPROVAL_START) :].strip()
@@ -710,7 +753,8 @@ def check_ticket(ticket, open_keys):
     yield from check_ticket_ids("blocked_by", fields.get("blocked_by", ""), open_keys)
     yield from check_title(ticket.body, f"# T-{ticket.key}: ")
 
-    yield from check_label(fields.get("triage"), fields.get("size"), ticket.body)
+    yield from check_label(fields.get("triage"), ticket.body)
+    yield from check_map(fields.get("triage"), ticket.body)
 
 
 def check_tracker(project):
@@ -1002,17 +1046,15 @@ class TicketStep(NamedTuple):
     skill: Optional[str]  # what the `Next:` line runs for the Ticket, None when it is no skill
 
 
-# By label, then by size where the size decides ("" for any size). `{id}` is the Ticket's ID.
+# By label. `{id}` is the Ticket's ID.
 TICKET_STEPS = {
-    "needs-triage": {"": TicketStep("/quiz-triage", None)},
-    "needs-investigation": {"": TicketStep("/triage {id}", "/triage {id}")},
-    "needs-human": {"": TicketStep("the user", None)},
-    "needs-grilling": {"": TicketStep("/grill {id}", "/grill {id}")},
-    "ready-to-implement": {
-        "S": TicketStep("/implement {id}", "/implement {id}"),
-        "M": TicketStep("/to-spec", "/to-spec {id}"),
-    },
-    "rejected": {"": TicketStep("-", None)},
+    "needs-triage": TicketStep("/quiz-triage", None),
+    "needs-investigation": TicketStep("/triage {id}", "/triage {id}"),
+    "needs-human": TicketStep("the user", None),
+    "needs-grilling": TicketStep("/grill {id}", "/grill {id}"),
+    "ready-to-implement": TicketStep("/implement {id}", "/implement {id}"),
+    "ready-to-spec": TicketStep("/to-spec {id}", "/to-spec {id}"),
+    "rejected": TicketStep("-", None),
 }
 # A built Ticket, `needs-human` with the approval line: /implement closes it.
 BUILT_STEP = TicketStep("/implement {id}", "/implement {id}")
@@ -1023,12 +1065,11 @@ BRAINSTORM_STEP = TicketStep("/brainstorm {id}", "/brainstorm {id}")
 def ticket_step(ticket):
     """A Ticket's row of the table, its ID filled in."""
     if ticket.build:
-        by_size = {"": BUILT_STEP}
+        found = BUILT_STEP
     elif ticket.to_brainstorm:
-        by_size = {"": BRAINSTORM_STEP}
+        found = BRAINSTORM_STEP
     else:
-        by_size = TICKET_STEPS.get(ticket.text("triage"), {})
-    found = by_size.get(ticket.text("size")) or by_size.get("") or TicketStep(OFF_LADDER, None)
+        found = TICKET_STEPS.get(ticket.text("triage"), TicketStep(OFF_LADDER, None))
     name = f"T-{ticket.key}"
     return TicketStep(found.cell.format(id=name), found.skill and found.skill.format(id=name))
 
@@ -1330,15 +1371,12 @@ def folder_step(folder):
 def own_step(ticket):
     """The step of a Ticket with no flag whose next step is a skill, or None."""
     name = f"T-{ticket.key}"
-    label, size = ticket.text("triage"), ticket.text("size")
     command = ticket_step(ticket).skill
     if not command:
         return None
     if ticket.build:
         return Step(command, f"{name} is {BUILT_SAYS}: {ticket.build}")
-    parts = [f"{name} is `{label}`"]
-    if size:
-        parts.append(f"size {size}")
+    parts = [f"{name} is `{ticket.text('triage')}`"]
     if ticket.text("priority"):
         parts.append(f"priority `{ticket.text('priority')}`")
     reason = ", ".join(parts) + ", with no flag"
@@ -1471,10 +1509,10 @@ def command_table(project, args):
 
     rows = []
     for ticket in shown:
-        cells = [ticket.text(name) for name in ("triage", "size", "priority")]
+        cells = [ticket.text(name) for name in ("triage", "priority")]
         flags = ", ".join(worklist.flags(ticket))
         rows.append([f"T-{ticket.key}", ticket.title, *cells, flags, ticket_next(ticket)])
-    header = ["ID", "Title", "Label", "Size", "Priority", "Flags", "Next"]
+    header = ["ID", "Title", "Label", "Priority", "Flags", "Next"]
     if args.ids:
         print_rows(header, rows)
         print_next(given_step(worklist, shown))
@@ -1792,9 +1830,6 @@ def refusals(ticket, open_keys, holders):
         yield f"{name} is `rejected`: it will not be done"
     elif label != "ready-to-implement" and not ticket.build:
         yield f"{name} is `{label}`, not `ready-to-implement`" if label else f"{name} has no label"
-    size = ticket.text("size")
-    if size != "S":
-        yield f"{name} is size {size}, not S" if size else f"{name} has no size"
     blockers = ticket.open_blockers(open_keys)
     if blockers:
         yield f"{name} is blocked by {ticket_ids(blockers)}, still open"
@@ -2112,6 +2147,63 @@ def command_search(project, args):
     return 0
 
 
+# upgrade: takes a Tracker off the `size` field, which an older standard gave every Ticket.
+
+OLD_FIELD = "size"
+
+
+def upgraded_text(text, to_spec):
+    """A Ticket's text without its `size`, and with the label `ready-to-spec` when `to_spec`."""
+    lines = text.splitlines(keepends=True)
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    kept, in_size = [], False
+    for line in lines[1:end]:
+        if re.match(rf"{OLD_FIELD}:(\s|$)", line):
+            in_size = True
+            continue
+        if in_size and re.match(r"\s*-\s", line):
+            continue
+        in_size = False
+        if to_spec and re.match(r"triage:\s", line):
+            line = line.replace("ready-to-implement", "ready-to-spec", 1)
+        kept.append(line)
+    return "".join([lines[0], *kept, *lines[end:]])
+
+
+def command_upgrade(project, args):
+    tickets = load_tickets(project)
+    held = [ticket for ticket in tickets if OLD_FIELD in ticket.fields]
+    moved = 0
+    for ticket in held:
+        to_spec = (ticket.text("triage"), ticket.text(OLD_FIELD)) == ("ready-to-implement", "M")
+        with open(ticket.path, encoding="utf-8", newline="") as file:
+            text = file.read()
+        with open(ticket.path, "w", encoding="utf-8", newline="") as file:
+            file.write(upgraded_text(text, to_spec))
+        moved += to_spec
+    unread = [ticket for ticket in tickets if ticket.unreadable]
+    for ticket in unread:
+        print(f"{project.relative(ticket.path)}: {ticket.unreadable}, left as it is")
+    if held:
+        print(f"{plural(len(held), 'Ticket')}: `{OLD_FIELD}` removed")
+        print(f"{moved} of them, `ready-to-implement` with M: now `ready-to-spec`")
+    if unread:
+        print(
+            f"the upgrade is not complete: {plural(len(unread), 'Ticket')} could not be read, "
+            "repair and run `tickets upgrade` again"
+        )
+        return 1
+    if not held:
+        print(f"this Tracker is already upgraded: no Ticket holds `{OLD_FIELD}`")
+    return 0
+
+
+def refuse_not_upgraded(project):
+    """Stops while a Ticket still holds `size`: its label may not name its next step yet."""
+    if any(OLD_FIELD in ticket.fields for ticket in load_tickets(project)):
+        raise Stop(f"this Tracker still has `{OLD_FIELD}`: run `tickets upgrade`")
+
+
 # help: the script's reference, which the Tracker standard points to.
 
 HELP_ABOUT = """\
@@ -2123,6 +2215,10 @@ pre-commit hook there does. The paths it prints are always written from the
 project's root (docs/tickets/...). It reads history for the date of the last
 commit touching a file, and `audit` for what changed since a commit; it never
 reads a commit message.
+
+While a Ticket still holds the `size` field of an older standard, every command
+but `upgrade` stops, exit code 2, and changes nothing: run `tickets upgrade`
+once in that Tracker.
 """
 
 HELP_TABLE = """\
@@ -2130,7 +2226,7 @@ the table:
   `tickets table` prints the state of the Worklist in five parts, then the
   `Next:` line.
 
-  Tickets: one row per open Ticket, `now` first: ID, title, label, size,
+  Tickets: one row per open Ticket, `now` first: ID, title, label,
     priority, flags and next skill. The flags are `blocked by <IDs>` (open
     Tickets in its `blocked_by`), `in progress in <slug>` (a spec names it in
     `closes`) and `stale` (no commit of the Worklist repo has touched its file
@@ -2157,7 +2253,8 @@ the table:
     (`squash on close: yes` or `no`) in force for this project.
 
 the ladder:
-  The next skill of a row follows its state, whatever the flags:
+  The next skill of a Ticket's row follows its label, a Work folder's its Tasks,
+  whatever the flags:
 
     needs-triage                      /quiz-triage
     needs-investigation               /triage <id>
@@ -2165,15 +2262,15 @@ the ladder:
     needs-human, built                /implement <id>
     needs-grilling                    /grill <id>
     needs-grilling, to brainstorm     /brainstorm <id>
-    ready-to-implement, S             /implement <id>
-    ready-to-implement, M             /to-spec
+    ready-to-implement                /implement <id>
+    ready-to-spec                     /to-spec <id>
     Work folder, a spec and no Tasks  /to-spec <slug>
     Work folder, a Task not yet done  /implement-spec
     Work folder, every Task done      the user's approval, then the Close-out
     Work folder, no spec and no Task  -
 
-  A built Ticket (the Tracker standard's "Label") is `needs-human`, size S, its
-  last section `## Waiting on` holding the approval line
+  A built Ticket (the Tracker standard's "Label") is `needs-human`, its last
+  section `## Waiting on` holding the approval line
 
     Approval of the build: <first>..<last> on <branch>
 
@@ -2306,9 +2403,9 @@ seeds the draw: the same value in the same Tracker gives the same ID.
 
 exit codes:
   0  the Ticket is filed: its path is printed
-  2  it could not run: no git repo, no project part, a project part that does
-     not conform, an Area the project part does not list, or a title with no
-     letter or digit
+  2  it could not run: no git repo, no project part, a Tracker not upgraded, a
+     project part that does not conform, an Area the project part does not
+     list, or a title with no letter or digit
 """
 
 HELP_CHECK = """\
@@ -2324,10 +2421,17 @@ keeps its `## Brief` above its `## Waiting on`, and conforms. In a
 `needs-human` Ticket's `## Waiting on`, a line opening on `Approval of the
 build:` in any other form is a violation.
 
+Each numbered line of a Ticket's `## Map` ends, after a colon, on its state:
+`open`, `decided`, `out of scope`, `not applicable, because <reason>` or
+`moved to T-<id>`. Any other end is a violation, and so is a line still `open`
+in a `ready-to-implement` or `ready-to-spec` Ticket. A bullet line in a `## Map`
+is a violation, and so is a second `## Map`; a plain paragraph in it is not. A
+Ticket needs no Map.
+
 exit codes:
   0  everything conforms: nothing is printed
   1  one line per violation is printed
-  2  it could not run: no git repo, or no project part
+  2  it could not run: no git repo, no project part, or a Tracker not upgraded
 """
 
 HELP_TABLE_COMMAND = f"""\
@@ -2340,8 +2444,9 @@ file.
 {HELP_SHARED_GIVEN}
 exit codes:
   0  the table is printed
-  2  it could not run: no git repo, no project part, or an ID given that names
-     no Ticket of the Tracker, that several files carry or that may name two
+  2  it could not run: no git repo, no project part, a Tracker not upgraded, or
+     an ID given that names no Ticket of the Tracker, that several files carry
+     or that may name two
 """
 
 HELP_CLOSE = f"""\
@@ -2378,8 +2483,8 @@ exit codes:
      rejected, a file it would delete or archive is not committed as it stands
      in the Worklist repo (its history is the only copy afterwards: commit
      first), or docs/ is under no git repo
-  2  it could not run: no git repo, no project part, no such Ticket or Work
-     folder, an ID, given or in the spec's `closes`, that several files carry,
+  2  it could not run: no git repo, no project part, a Tracker not upgraded, no
+     such Ticket or Work folder, an ID, given or in the spec's `closes`, that several files carry,
      an ID given that may name two Tickets, a name that is both a Ticket's and a
      Work folder's, a Work folder with Tasks and no spec or with a spec it
      cannot read, a spec that cannot be archived (no date, an archive of that
@@ -2390,12 +2495,13 @@ exit codes:
 
 HELP_GUARD = f"""\
 For /implement: whether it may build that Ticket by itself. It may not when the
-Ticket cannot be read, the label is not `ready-to-implement`, the size is not S,
-an open Ticket blocks it, `## Brief` has no acceptance criterion, or a Work
-folder already builds it (a spec names it in `closes`). It changes no file.
+Ticket cannot be read, the label is not `ready-to-implement` (a `ready-to-spec`
+one goes to /to-spec), an open Ticket blocks it, `## Brief` has no acceptance
+criterion, or a Work folder already builds it (a spec names it in `closes`). It
+changes no file.
 
-A built Ticket passes too, so /implement can close it: `needs-human`, size S,
-its `## Waiting on` holding the approval line
+A built Ticket passes too, so /implement can close it: `needs-human`, its
+`## Waiting on` holding the approval line
 
   Approval of the build: <first>..<last> on <branch>
 
@@ -2408,8 +2514,9 @@ exit codes:
      built Ticket the line `built, awaits your approval: <first>..<last> on
      <branch>`
   1  it prints one line per reason it may not
-  2  it could not run: no git repo, no project part, no such Ticket, or an ID
-     that several files carry or that may name two Tickets
+  2  it could not run: no git repo, no project part, a Tracker not upgraded, no
+     such Ticket, or an ID that several files carry or that may name two
+     Tickets
 """
 
 HELP_DIFF = """\
@@ -2424,9 +2531,10 @@ with the default threshold.
 exit codes:
   0  the count is within the diff threshold
   1  the count is past the diff threshold
-  2  it could not run: no git repo, a base that is not a commit, git failing to
-     list the changed files, a diff_threshold that is not a number, or a run
-     from inside a docs/ with no project's repo around it
+  2  it could not run: no git repo, a Tracker not upgraded, a base that is not a
+     commit, git failing to list the changed files, a diff_threshold that is
+     not a number, or a run from inside a docs/ with no project's repo around
+     it
 """
 
 HELP_AUDIT = """\
@@ -2464,9 +2572,9 @@ In a repo with no project part it still runs.
 
 exit codes:
   0  the audit ran: its findings, if any, are printed
-  2  it could not run: no git repo, a base or a range's end that is not a
-     commit, git failing to list the changed files, or a run from inside a
-     docs/ with no project's repo around it
+  2  it could not run: no git repo, a Tracker not upgraded, a base or a range's
+     end that is not a commit, git failing to list the changed files, or a run
+     from inside a docs/ with no project's repo around it
 """
 
 HELP_SEARCH = f"""\
@@ -2499,7 +2607,29 @@ With no match it prints one line:
 exit codes:
   0  the search ran: the matching files are printed, or the line saying there
      is none
-  2  it could not run: no git repo, no project part, no keyword, or a blank one
+  2  it could not run: no git repo, no project part, a Tracker not upgraded, no
+     keyword, or a blank one
+"""
+
+HELP_UPGRADE = """\
+Moves a Tracker to the standard where a Ticket's label alone names its next
+step. Run it once in each Tracker whose Tickets still hold the `size` field: the
+other commands stop there until then.
+
+It removes `size` from every Ticket, rejected ones included. A Ticket that was
+`ready-to-implement` with M becomes `ready-to-spec`; every other label stays. It
+prints how many Tickets lost their `size`, then how many became `ready-to-spec`.
+A Ticket it cannot read is named and left as it is, and the upgrade is not
+complete: repair it, then run again.
+
+It commits nothing: read what it changed, then make it one commit. Run on an
+upgraded Tracker, it changes no file and says so.
+
+exit codes:
+  0  the Tracker is upgraded, or already was
+  1  the upgrade is not complete: a Ticket it could not read is left as it is,
+     the others are upgraded
+  2  it could not run: no git repo, or no project part
 """
 
 
@@ -2609,10 +2739,24 @@ def main():
     search.add_argument("keywords", nargs="+", metavar="<keyword>")
     search.set_defaults(run=command_search)
 
+    upgrade = add_command(
+        commands,
+        "upgrade",
+        "take the `size` field of an older standard out of every Ticket, once per Tracker",
+        HELP_UPGRADE,
+    )
+    upgrade.set_defaults(run=command_upgrade)
+
     args = parser.parse_args()
     try:
         place = find_place()
-        return args.run(Project(place) if getattr(args, "project", True) else place, args)
+        needs_project = getattr(args, "project", True)
+        # `diff` and `audit` also run where there is no project part, so no Tracker to upgrade.
+        has_project = needs_project or (place.docs / PROJECT_PART_IN_DOCS).is_file()
+        project = Project(place) if has_project else None
+        if project and args.run is not command_upgrade:
+            refuse_not_upgraded(project)
+        return args.run(project if needs_project else place, args)
     except Refused as error:
         for line in str(error).splitlines():
             print(f"tickets: {line}", file=sys.stderr)

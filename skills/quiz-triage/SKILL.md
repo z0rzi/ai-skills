@@ -8,8 +8,8 @@ disable-model-invocation: true
 Triage every open Ticket in scope by turning each into a decision the user makes in seconds, then writing that decision back to the Ticket before moving on. The output is **Ticket edits only**: implementation is another session's job.
 
 Read first:
-- `~/.claude/skills/setup-ticket-tracker/STANDARD.md`: the words used here (Ticket, Tracker, Area), the Ticket's fields, the six labels and the section each requires. The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. When the repo has no `docs/agents/ticket-tracker.md`, tell the user to run `/setup-ticket-tracker`, and stop;
-- [`../triage/SKILL.md`](../triage/SKILL.md): which label to give, what its section holds, the checks, the rules for size, priority and category. This skill runs that triage; it changes how the user is involved, not what the labels mean.
+- `~/.claude/skills/setup-ticket-tracker/STANDARD.md`: the words used here (Ticket, Tracker, Area, Map), the Ticket's fields, the labels and the section each requires. The script is `~/.claude/skills/setup-ticket-tracker/tickets`, written `tickets` below. When the repo has no `docs/agents/ticket-tracker.md`, tell the user to run `/setup-ticket-tracker`, and stop;
+- [`../triage/SKILL.md`](../triage/SKILL.md): which label to give, what its section holds, the checks, the rules for spec or no spec, priority and category. This skill runs that triage; it changes how the user is involved, not what the labels mean.
 
 Then call the Skill tool for "quizzing": its rounds, options and follow-ups apply here. This skill sets the points (the Tickets' open decisions, found by steps 1 and 2), the recap (the re-immersion block), the last option (the drop), the record (step 6) and the output (below, in place of quizzing's).
 
@@ -24,7 +24,7 @@ The argument (`$ARGUMENTS`), when given, is an Area or a Ticket ID. Otherwise ev
 - a **parked idea**, as `STANDARD.md` defines it under "Priority and category": its own block at the end (step 7), and nothing else;
 - `needs-triage`, `needs-human`, `needs-grilling`: the full pass;
 - `needs-investigation`: always heavy (step 1);
-- `ready-to-implement`: the light check only (step 1).
+- `ready-to-implement`, `ready-to-spec`: the light check only (step 1).
 
 Any other `idea` takes its label's pass, like any Ticket.
 
@@ -35,16 +35,16 @@ No Ticket in scope → say so in one line and stop.
 1. **Quick pass.** Read every Ticket in full (earlier findings and its label's section included) and sort it:
    - *light*: the static check settles it (read the code path, compare with the claim);
    - *heavy*: needs a bug reproduction or a test run; every `needs-investigation` Ticket is heavy;
-   - `ready-to-implement` Tickets get only the light check, and leave the scope unless it surfaces a **Good to know** item;
+   - `ready-to-implement` and `ready-to-spec` Tickets get only the light check, and leave the scope unless it surfaces a **Good to know** item;
    - parked ideas get only the light check (already done, rot, previously rejected) and wait for step 7.
 
    Group related Tickets into **clusters** (same screen, same feature, one blocks or contradicts another). Done when every Ticket is light or heavy and in a cluster.
 
-2. **Dispatch the heavy clusters.** One background subagent per heavy cluster, briefed to run `triage`'s Gather and Check the claim in full on each Ticket (both searches, reproduction), or its Investigation steps 1 to 3 on a `needs-investigation` Ticket, to write nothing, and to return a **findings sheet** per Ticket: the claim's result with its code path, Good to know items, the proposed category, label, size and priority, the open decisions. A `needs-investigation` Ticket's label then moves by Investigation's step 5, in a batch row or a round like any other. Meanwhile, run the same checks yourself on the light Tickets. Done for a light Ticket when it has the same findings sheet.
+2. **Dispatch the heavy clusters.** One background subagent per heavy cluster, briefed to run `triage`'s Gather and Check the claim in full on each Ticket (both searches, reproduction), or its Investigation steps 1 to 3 on a `needs-investigation` Ticket, to write nothing, and to return a **findings sheet** per Ticket: the claim's result with its code path, Good to know items, the proposed category, label (for a ready Ticket, spec or no spec with its reason) and priority, the open decisions, each open line of the Ticket's `## Map` among them (`triage`, [Which label](../triage/SKILL.md#which-label): what they need before a ready label). A `needs-investigation` Ticket's label then moves by Investigation's step 5, in a batch row or a round like any other. Meanwhile, run the same checks yourself on the light Tickets. Done for a light Ticket when it has the same findings sheet.
 
 3. **Digest and batch.** One message:
    - the **cross-Ticket digest**: clusters, duplicates to merge, blockers, Tickets made moot by another;
-   - the **batch table** of obvious light Tickets (the label is clear, nothing to decide): `Ticket (ID) → label, size, priority: reason in a few words`, with the category when it changes;
+   - the **batch table** of obvious light Tickets (the label is clear, nothing to decide): `Ticket (ID) → label, priority: reason in a few words`, with the category when it changes, and for a ready Ticket the reason for spec or no spec;
    - one `AskUserQuestion`: "Apply all" / "I'll pick the ones to discuss". Pulled-out Tickets join the round queue.
 
    Apply the accepted rows (step 6) before the first round.
@@ -68,8 +68,8 @@ No Ticket in scope → say so in one line and stop.
 
    - **Today**: what the user sees or does, in interface words, quoting the real on-screen strings (read the i18n file or component). Code names only when the user knows them.
    - **The problem**: what is wrong or missing, and why. History in one sentence only when it changes the answer (a lead already ruled out, a redirection).
-   - **Good to know**, only when there is something: already done (where it lives), overlap with another Ticket (duplicate, blocker, contradiction), previously rejected (the `rejected` Ticket and its reason), the claim's result (did not reproduce, claim does not match the code), rot (named code or strings changed since filing), size surprise.
-   - **Cost / gain**, only when the Ticket's value is debatable: size, risk, and what the user gets.
+   - **Good to know**, only when there is something: already done (where it lives), overlap with another Ticket (duplicate, blocker, contradiction), previously rejected (the `rejected` Ticket and its reason), the claim's result (did not reproduce, claim does not match the code), rot (named code or strings changed since filing), work much bigger or smaller than the Ticket suggests.
+   - **Cost / gain**, only when the Ticket's value is debatable: effort, risk, and what the user gets.
    - **Up to you**: the choice, and what each branch changes for them.
    - **I recommend**: the option you put first, with the reason the code or the findings give you. Omit the line when you have no grounds.
 
@@ -79,22 +79,22 @@ No Ticket in scope → say so in one line and stop.
    - **Debatable value**: first question "Do we do it?", with "Later (idea)" → a parked idea (step 6), before the drop. The how comes only after a yes.
    - **Clear value, one open decision**: ask the decision directly.
    - **More than one open decision**: "This Ticket needs a real grilling session" with "Later" → `needs-grilling`, "Drop it" → `rejected`, "Grill now" → read [`../grill/SKILL.md`](../grill/SKILL.md) and grill the Ticket as `/grill <ID>` does (glossary and ADRs updated inline), the open decisions of its findings sheet opening the frontier beside the Ticket's. Its write-back, which checks and commits the Ticket, stands in for step 6 on that Ticket, its body also gaining what the findings sheet established. Then resume the quiz: the Ticket's Output line takes the place of that skill's last line.
-   - **Size L**: `triage`'s two ways out of an L Ticket: "Split it", with the pieces named in the block, or "Send it to grilling" → `needs-grilling`.
+   - **Two unrelated things in one Ticket**, by `triage`'s test: "Separate them", with the two named in the block (step 6), or "Keep it whole".
 
-   Option descriptions name the resulting label, size, priority and scope. The last option is always the drop → `rejected`, carrying the inferred reason: "Don't do it: not worth it", "Don't do it: out of scope", "Don't do it: already done".
+   Option descriptions name the resulting label, priority and scope; when a branch makes the Ticket ready, the label says spec or no spec, and the block gives the reason. The last option is always the drop → `rejected`, carrying the inferred reason: "Don't do it: not worth it", "Don't do it: out of scope", "Don't do it: already done".
 
 5. **Follow up.** A second open decision surfacing in a follow-up triggers the grilling question above.
 
-6. **Write back, Ticket by Ticket.** Right after each round (and each accepted batch row), before the next round, apply `triage`'s Write step. In the frontmatter: `triage`, `size`, `priority`, and `category` when it changed. In the body: what the findings sheet established, where the Ticket lacked it (dated, for a `needs-investigation` Ticket). Then the label's section, last, replacing the previous label's section and carrying the user's decision:
-   - `ready-to-implement`: `## Brief` per [`../triage/AGENT-BRIEF.md`](../triage/AGENT-BRIEF.md), its scope the one the user set;
+6. **Write back, Ticket by Ticket.** Right after each round (and each accepted batch row), before the next round, apply `triage`'s Write step. In the frontmatter: `triage`, `priority`, and `category` when it changed. In the body: what the findings sheet established, where the Ticket lacked it (dated, for a `needs-investigation` Ticket). Then the label's section, last, replacing the previous label's section and carrying the user's decision:
+   - `ready-to-implement`, `ready-to-spec`: `## Brief` per [`../triage/AGENT-BRIEF.md`](../triage/AGENT-BRIEF.md), its scope the one the user set;
    - `needs-human`: `## Waiting on`, each thing only the user can provide or do;
    - `needs-grilling`: `## Open decisions`, what is settled, then the decisions still open, each line ending on its mark (`STANDARD.md`, "Label");
    - `rejected`: `## Rejected`, one line of reason: already done → where it lives; duplicate → the Ticket it repeats; works as intended → what the code does and why; declined → the user's reason;
    - `needs-investigation`, when the claim is undecidable or the Ticket still not understood: no section, and the findings say where the next dig starts.
 
    Three outcomes write more than one label:
-   - **"Later (idea)"**: make it a parked idea, as `STANDARD.md` defines it under "Priority and category", with the size as far as known and what is known so far in the body.
-   - **"Split it"**: rewrite the Ticket and file the pieces per `triage`'s "An L Ticket". Each piece joins the round queue.
+   - **"Later (idea)"**: make it a parked idea, as `STANDARD.md` defines it under "Priority and category", with what is known so far in the body.
+   - **"Separate them"**: rewrite the Ticket and file the other thing per `triage`'s [Two unrelated things in one Ticket](../triage/SKILL.md#two-unrelated-things-in-one-ticket). Both join the round queue.
    - **Duplicates merged in the digest**: the survivor gets the merged scope, the other goes `rejected` naming it.
 
    Take a rejected Ticket's ID out of every `blocked_by` and every spec's `closes`. Done when no line of `tickets check` names a file you wrote and every one of them is committed.

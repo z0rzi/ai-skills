@@ -55,8 +55,10 @@ The user reads the questions while the drawer draws, in the same turn.
 "You are the drawer of the page in <folder>: read `~/.claude/skills/sketching/DRAWER.md` and
 follow it."
 
-- **The first round always starts one**, which draws what the Ticket, the brainstorm or the user's
-  request already settled, the open decisions as holes.
+- **The first round of questions always starts one**, which draws what the Ticket, the brainstorm
+  or the user's request already settled, the open decisions as holes. On a Ticket, that is
+  the first round on a topic: the in-or-out questions the grilling opens on go out before it,
+  with no 👀 line, no drawer, and no page to clear after them.
 - **After that, a round starts one when one of its questions has something a drawing can show**:
   a rule, a calculation, a screen, a flow between parts, for each such question to take its place
   in its subject's section; **or when the last answers changed the Big picture** or asked to see
